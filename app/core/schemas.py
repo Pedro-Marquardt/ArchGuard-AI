@@ -160,6 +160,10 @@ class StrideReport(BaseModel):
     mermaid_diagram: str = ""
     detection_confidence_avg: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_provider_used: str = ""
+    # Optional, on-demand LLM-generated SVG depicting a hardened version of the
+    # architecture (countermeasures applied) for side-by-side comparison with
+    # the original. None unless the user explicitly requested it in the UI.
+    improved_diagram_svg: Optional[str] = None
 
     @model_validator(mode="after")
     def _derive_consistency_fields(self) -> "StrideReport":

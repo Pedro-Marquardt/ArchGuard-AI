@@ -156,6 +156,16 @@ class TestStrideReport:
         report = StrideReport(overall_risk_score=9.0, executive_summary="e")
         assert report.risk_band == "critical"
 
+    def test_improved_diagram_svg_defaults_to_none(self):
+        report = StrideReport(overall_risk_score=1.0, executive_summary="e")
+        assert report.improved_diagram_svg is None
+
+    def test_improved_diagram_svg_roundtrips_through_json(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect/></svg>'
+        report = StrideReport(overall_risk_score=1.0, executive_summary="e", improved_diagram_svg=svg)
+        restored = StrideReport.model_validate_json(report.model_dump_json())
+        assert restored.improved_diagram_svg == svg
+
     def test_json_roundtrip(self):
         comp = make_component()
         vuln = make_vulnerability(affected_component_id=comp.id)

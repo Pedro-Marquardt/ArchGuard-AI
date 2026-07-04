@@ -289,6 +289,90 @@ def build_rag_query(components: list[dict]) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# 4. Improved-diagram generation (on-demand, user-requested) -- text-only
+#    `provider.chat()` call that produces a standalone SVG depicting a
+#    hardened version of the same architecture, for a visual before/after
+#    comparison in the UI. SVG (not a raster image) is used deliberately: the
+#    LLM can emit it directly as markup (no image-generation model/API is
+#    needed) and it stays lightweight to store/download/render in the browser.
+# ---------------------------------------------------------------------------
+DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT = f"""\
+{SCOPE_GUARDRAIL}
+
+{LANGUAGE_INSTRUCTION}
+
+You are a software security architect. Your job is to redraw a previously-analyzed \
+architecture diagram as an IMPROVED, hardened version that applies the recommended STRIDE \
+countermeasures, so it can be compared side-by-side against the original.
+
+Guidelines for the improved architecture:
+- Keep every original component that should still exist, but you may add new components that \
+represent concrete mitigations (e.g. a WAF/firewall in front of a public gateway, an \
+authentication/MFA service, an encryption/KMS component next to a data store, network \
+segmentation shown as additional trust-boundary groupings, a logging/monitoring/SIEM component).
+- Do not remove a component just because it has a vulnerability -- harden it (e.g. add a \
+boundary or a companion mitigating component) instead of deleting it, unless the vulnerability \
+description explicitly recommends decommissioning it.
+- Visually group components inside trust boundaries (e.g. using `<rect>`/`<g>` boxes with a \
+label) so the hardened network segmentation is clear at a glance.
+- Use simple, clean shapes (rectangles, rounded rectangles) and straight or slightly curved lines \
+for connections/data flows, with small text labels -- this is a technical/DFD-style diagram, not \
+decorative art.
+
+Output format requirements (STRICT):
+- Respond with ONLY a single, complete, self-contained SVG document -- starting with `<svg` and \
+ending with `</svg>`. No markdown code fences, no explanations, no text before or after it.
+- The SVG must declare `xmlns="http://www.w3.org/2000/svg"`, a `viewBox`, and explicit `width`/`height` \
+attributes so it renders correctly standalone in a browser.
+- Do not reference any external resource (no external images, fonts, or stylesheets) -- everything \
+must be inline so the file is fully self-contained and lightweight.
+- Keep the total output reasonably compact (prefer simple shapes/paths over elaborate gradients or \
+filters) so the SVG stays lightweight."""
+
+
+def build_diagram_improvement_prompt(
+    components: list[dict],
+    vulnerabilities: list[dict],
+    trust_boundaries: list[dict],
+    diagram_summary: str = "",
+) -> str:
+    """Build the user-turn prompt for the improved-diagram `provider.chat()` call.
+
+    Args:
+        components: list of dicts (as produced by `ArchitectureComponent.model_dump()`).
+        vulnerabilities: list of dicts (as produced by `StrideVulnerability.model_dump()`),
+            used so the LLM knows which countermeasures need a visual representation.
+        trust_boundaries: list of dicts (as produced by `TrustBoundary.model_dump()`).
+        diagram_summary: optional plain-language summary of the original architecture.
+    """
+    components_block = _format_components_for_prompt(components)
+
+    boundaries_block = "\n".join(
+        f"- {b.get('name', 'Unnamed')} ({b.get('boundary_type', 'network')}): "
+        f"{', '.join(b.get('components_inside', []))}"
+        for b in trust_boundaries
+    ) or "(no trust boundaries were identified)"
+
+    countermeasures_block = "\n".join(
+        f"- [{v.get('severity', 'medium').upper()}] {v.get('title', '')} "
+        f"(component: {v.get('affected_component_id', '')}): "
+        f"{'; '.join(v.get('countermeasures', []))}"
+        for v in vulnerabilities
+    ) or "(no vulnerabilities were identified)"
+
+    summary_line = f"Original architecture summary: {diagram_summary}\n\n" if diagram_summary else ""
+
+    return (
+        f"{summary_line}"
+        f"Original detected components:\n{components_block}\n\n"
+        f"Original trust boundaries:\n{boundaries_block}\n\n"
+        f"STRIDE findings and their recommended countermeasures (apply these visually):\n{countermeasures_block}\n\n"
+        "Produce the improved/hardened SVG diagram now, following the system prompt's format "
+        "requirements exactly."
+    )
+
+
 __all__ = [
     "SCOPE_GUARDRAIL",
     "CLASS_DESCRIPTIONS",
@@ -303,4 +387,6 @@ __all__ = [
     "STRIDE_ANALYSIS_SYSTEM_PROMPT",
     "build_stride_analysis_prompt",
     "build_rag_query",
+    "DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT",
+    "build_diagram_improvement_prompt",
 ]

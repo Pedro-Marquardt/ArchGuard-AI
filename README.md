@@ -28,6 +28,9 @@ relatórios exportáveis (PDF/JSON/Markdown), com alertas opcionais via [ntfy.sh
   Pydantic completo) e Markdown.
 - **Alertas ntfy.sh**: notificação de resumo ao concluir toda análise, e alerta adicional (prioridade
   alta/urgente) quando há achados Critical/High.
+- **Diagrama aprimorado (SVG)**: opcionalmente, a IA pode gerar uma versão endurecida (hardened) do
+  diagrama original — em SVG leve e autocontido — mostrando visualmente as contramedidas recomendadas
+  (WAF, MFA, criptografia/KMS, segmentação de rede, etc.), para comparação lado a lado.
 - **Dashboard**: gráficos Plotly (gauge de risco, distribuição por categoria STRIDE, severidade, heatmap
   componente × categoria).
 
@@ -185,6 +188,26 @@ escolha o modo:
 
 Por padrão usa o serviço público `https://ntfy.sh` (basta instalar o app/inscrever-se no tópico escolhido
 para receber); pode ser trocado por uma instância self-hosted via `NTFY_BASE_URL`.
+
+---
+
+## 🎨 Diagrama aprimorado (SVG) — comparação antes/depois
+
+Na página "Analisar", antes de executar a análise, há um checkbox opcional: **"Também gerar um diagrama
+aprimorado (SVG) com as melhorias recomendadas, para comparação"**. Se marcado, após a análise STRIDE
+principal ser concluída com sucesso, uma chamada extra ao LLM ativo pede que ele redesenhe a arquitetura em
+uma versão **endurecida (hardened)**, aplicando visualmente as contramedidas recomendadas (ex.: WAF na
+frente de um gateway público, serviço de MFA, componente de criptografia/KMS junto a um data store,
+segmentação de rede via novos agrupamentos de trust boundary, componente de logging/SIEM).
+
+O resultado é um documento **SVG autocontido** (sem referências externas, leve para renderizar e baixar) —
+por isso o formato escolhido: o próprio LLM consegue gerar o SVG como texto puro em uma chamada de chat
+comum, sem precisar de um modelo de geração de imagem separado. O diagrama aprimorado é exibido logo abaixo
+do diagrama Mermaid original (para comparação lado a lado) e pode ser baixado tanto na página "Analisar"
+quanto na página "Relatórios".
+
+Essa etapa é **opcional e separada** do pipeline principal: se falhar (ex.: o LLM não retornar um SVG
+válido), apenas um aviso é exibido — o resultado da análise STRIDE principal não é afetado.
 
 ---
 

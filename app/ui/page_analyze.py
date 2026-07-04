@@ -16,7 +16,7 @@ from streamlit_mermaid import st_mermaid
 from ..core.image_loader import CairoNotAvailableError, SUPPORTED_EXTENSIONS, UnsupportedFileError
 from ..core.rag_store import RagStore, RagStoreError, embed_fn_from_provider
 from ..core.schemas import StrideReport
-from ..core.stride_engine import StrideEngineError, run_pipeline
+from ..core.stride_engine import StrideEngineError, generate_improved_diagram_svg, run_pipeline
 from ..core.vision_detector import YoloDetector
 from ..llm.base import LLMProvider
 from ..llm.factory import get_provider
@@ -81,6 +81,14 @@ def render(config: SidebarConfig) -> None:
     if not config.is_ready:
         st.info("Configure uma API key válida na barra lateral para habilitar a análise (ou selecione Ollama).")
 
+    generate_improved = st.checkbox(
+        "🎨 Também gerar um diagrama aprimorado (SVG) com as melhorias recomendadas, para comparação",
+        value=False,
+        key="analyze_generate_improved_diagram",
+        help="Faz uma chamada extra ao LLM para desenhar uma versão da arquitetura já com as "
+        "contramedidas aplicadas (ex.: WAF, MFA, segmentação de rede), em formato SVG (leve).",
+    )
+
     analyze_clicked = st.button(
         "🚀 Executar Análise STRIDE",
         type="primary",
@@ -88,14 +96,14 @@ def render(config: SidebarConfig) -> None:
     )
 
     if analyze_clicked and uploaded is not None:
-        _run_analysis(uploaded, config)
+        _run_analysis(uploaded, config, generate_improved_diagram=generate_improved)
 
     report: Optional[StrideReport] = st.session_state.get("report")
     if report is not None:
         _render_report(report)
 
 
-def _run_analysis(uploaded, config: SidebarConfig) -> None:
+def _run_analysis(uploaded, config: SidebarConfig, generate_improved_diagram: bool = False) -> None:
     file_bytes = uploaded.getvalue()
     with st.spinner("Executando pipeline STRIDE (detecção → RAG → LLM)..."):
         try:
@@ -115,6 +123,15 @@ def _run_analysis(uploaded, config: SidebarConfig) -> None:
             )
             st.session_state["report"] = report
             st.success("Análise concluída com sucesso!")
+
+            if generate_improved_diagram:
+                with st.spinner("Gerando diagrama aprimorado (SVG)..."):
+                    try:
+                        report.improved_diagram_svg = generate_improved_diagram_svg(report, provider)
+                        st.toast("Diagrama aprimorado gerado.", icon="🎨")
+                    except StrideEngineError as exc:
+                        # Never let this optional extra step break the main analysis result.
+                        st.warning(f"Não foi possível gerar o diagrama aprimorado: {exc}")
 
             if config.ntfy_enabled and config.ntfy_topic:
                 notify_report(config.ntfy_base_url, config.ntfy_topic, report, notify_mode=config.ntfy_mode)
@@ -181,6 +198,17 @@ def _render_report(report: StrideReport) -> None:
             st_mermaid(report.mermaid_diagram, height="420px")
         except Exception:
             st.code(report.mermaid_diagram, language="text")
+
+    if report.improved_diagram_svg:
+        st.markdown("#### 🎨 Diagrama Aprimorado (Comparação)")
+        st.caption("Versão da arquitetura com as contramedidas recomendadas aplicadas, gerada pelo LLM em SVG.")
+        st.markdown(report.improved_diagram_svg, unsafe_allow_html=True)
+        st.download_button(
+            "⬇️ Baixar diagrama aprimorado (SVG)",
+            data=report.improved_diagram_svg.encode("utf-8"),
+            file_name=f"{report.analysis_id}_aprimorado.svg",
+            mime="image/svg+xml",
+        )
 
     if report.vulnerabilities:
         st.markdown("#### ⚠️ Ameaças (STRIDE)")

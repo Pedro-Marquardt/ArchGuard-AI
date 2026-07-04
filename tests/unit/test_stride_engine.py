@@ -36,9 +36,11 @@ from app.core.stride_engine import (
     _coerce_severity,
     _detect_components,
     _extract_json,
+    _extract_svg,
     _llm_detect_components,
     _parse_trust_boundaries,
     _parse_vulnerabilities,
+    generate_improved_diagram_svg,
     run_pipeline,
 )
 from app.core.vision_detector import Detection, DetectionResult
@@ -207,6 +209,50 @@ class TestExtractJson:
     def test_complete_response_does_not_trigger_truncation_hint(self):
         with pytest.raises(ValueError) as exc_info:
             _extract_json("this is not json at all, no fences here")
+        assert "max_tokens" not in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# _extract_svg
+# ---------------------------------------------------------------------------
+class TestExtractSvg:
+    def test_plain_svg(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        assert _extract_svg(svg) == svg
+
+    def test_svg_wrapped_in_fenced_code_block_with_language_tag(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        assert _extract_svg(f"```svg\n{svg}\n```") == svg
+
+    def test_svg_wrapped_in_plain_fence_without_language_tag(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        assert _extract_svg(f"```\n{svg}\n```") == svg
+
+    def test_svg_with_leading_and_trailing_prose(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        text = f"Here is the improved diagram:\n{svg}\nHope this helps!"
+        assert _extract_svg(text) == svg
+
+    def test_svg_is_case_insensitive(self):
+        svg = '<SVG xmlns="http://www.w3.org/2000/svg"><rect/></SVG>'
+        assert _extract_svg(svg) == svg
+
+    def test_unparseable_text_raises_value_error(self):
+        with pytest.raises(ValueError):
+            _extract_svg("this is not svg at all")
+
+    def test_empty_string_raises_value_error(self):
+        with pytest.raises(ValueError):
+            _extract_svg("")
+
+    def test_missing_closing_tag_error_mentions_max_tokens_hint(self):
+        text = '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" wid'
+        with pytest.raises(ValueError, match="max_tokens"):
+            _extract_svg(text)
+
+    def test_complete_response_does_not_trigger_truncation_hint(self):
+        with pytest.raises(ValueError) as exc_info:
+            _extract_svg("this is not svg at all, no tags here")
         assert "max_tokens" not in str(exc_info.value)
 
 
@@ -732,3 +778,57 @@ class TestRunPipeline:
         # detect() must have been called with the pipeline's explicit override, not yolo.conf_threshold
         _args, kwargs = yolo.detect.call_args
         assert kwargs.get("conf_threshold") == 0.4
+
+
+# ---------------------------------------------------------------------------
+# generate_improved_diagram_svg
+# ---------------------------------------------------------------------------
+class TestGenerateImprovedDiagramSvg:
+    def _sample_report(self) -> StrideReport:
+        return StrideReport(
+            overall_risk_score=5.0,
+            executive_summary="Resumo.",
+            diagram_summary="Um app web simples.",
+            components=[
+                ArchitectureComponent(id="comp-1", name="Gateway", type=ComponentType.GATEWAY),
+            ],
+        )
+
+    def test_returns_extracted_svg_on_success(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        provider = FakeProvider(chat_response=svg)
+
+        result = generate_improved_diagram_svg(self._sample_report(), provider)
+
+        assert result == svg
+
+    def test_calls_chat_with_diagram_improvement_system_prompt(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        provider = FakeProvider(chat_response=svg)
+
+        generate_improved_diagram_svg(self._sample_report(), provider)
+
+        assert len(provider.chat_calls) == 1
+        call = provider.chat_calls[0]
+        assert "hardened" in call["system"]
+        assert "Gateway" in call["prompt"]
+
+    def test_tolerates_fenced_svg_response(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        provider = FakeProvider(chat_response=f"```svg\n{svg}\n```")
+
+        result = generate_improved_diagram_svg(self._sample_report(), provider)
+
+        assert result == svg
+
+    def test_non_svg_response_raises_stride_engine_error(self):
+        provider = FakeProvider(chat_response="Sorry, I cannot draw diagrams.")
+
+        with pytest.raises(StrideEngineError):
+            generate_improved_diagram_svg(self._sample_report(), provider)
+
+    def test_truncated_response_raises_stride_engine_error_with_hint(self):
+        provider = FakeProvider(chat_response='<svg xmlns="http://www.w3.org/2000/svg"><rect x="0"')
+
+        with pytest.raises(StrideEngineError, match="max_tokens"):
+            generate_improved_diagram_svg(self._sample_report(), provider)

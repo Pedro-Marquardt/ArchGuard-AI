@@ -50,6 +50,15 @@ def render() -> None:
             use_container_width=True,
         )
 
+    if report.improved_diagram_svg:
+        st.download_button(
+            "🎨 Baixar Diagrama Aprimorado (SVG)",
+            data=report.improved_diagram_svg.encode("utf-8"),
+            file_name=f"{report.analysis_id}_aprimorado.svg",
+            mime="image/svg+xml",
+            use_container_width=True,
+        )
+
     st.divider()
     st.markdown("#### Pré-visualização (Markdown)")
     with st.expander("Ver relatório completo em Markdown", expanded=False):

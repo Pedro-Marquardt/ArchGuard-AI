@@ -11,6 +11,7 @@ from __future__ import annotations
 from app.core.prompts import (
     ANALYSIS_PERSPECTIVE_INSTRUCTION,
     COMPONENT_DETECTION_SYSTEM_PROMPT,
+    DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
     LANGUAGE_INSTRUCTION,
     SCOPE_GUARDRAIL,
     STRIDE_ANALYSIS_SYSTEM_PROMPT,
@@ -18,6 +19,7 @@ from app.core.prompts import (
     TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT,
     TRUST_BOUNDARY_HEURISTIC,
     build_component_detection_prompt,
+    build_diagram_improvement_prompt,
     build_rag_query,
     build_stride_analysis_prompt,
     build_text_component_extraction_prompt,
@@ -37,6 +39,9 @@ class TestScopeGuardrail:
     def test_guardrail_present_in_stride_analysis_prompt(self):
         assert SCOPE_GUARDRAIL in STRIDE_ANALYSIS_SYSTEM_PROMPT
 
+    def test_guardrail_present_in_diagram_improvement_prompt(self):
+        assert SCOPE_GUARDRAIL in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+
 
 class TestLanguageInstruction:
     def test_instruction_requires_brazilian_portuguese(self):
@@ -55,6 +60,9 @@ class TestLanguageInstruction:
 
     def test_instruction_present_in_stride_analysis_prompt(self):
         assert LANGUAGE_INSTRUCTION in STRIDE_ANALYSIS_SYSTEM_PROMPT
+
+    def test_instruction_present_in_diagram_improvement_prompt(self):
+        assert LANGUAGE_INSTRUCTION in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
 
 
 class TestComponentDetectionPrompt:
@@ -195,3 +203,70 @@ class TestBuildRagQuery:
         query = build_rag_query([{"id": "comp-1", "type": "actor"}])
         assert "spoofing" in query.lower()
         assert "denial of service" in query.lower()
+
+
+class TestDiagramImprovementSystemPrompt:
+    def test_requires_svg_only_output(self):
+        assert "<svg" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+        assert "</svg>" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+
+    def test_forbids_markdown_fences_and_extra_text(self):
+        assert "No markdown code fences" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+
+    def test_requires_self_contained_no_external_resources(self):
+        assert "external resource" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+
+    def test_requires_viewbox_and_dimensions(self):
+        assert "viewBox" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+        assert "width" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+        assert "height" in DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT
+
+
+class TestBuildDiagramImprovementPrompt:
+    def test_includes_component_details(self):
+        components = [
+            {"id": "comp-1", "name": "Gateway", "type": "gateway", "trust_level": "internet-facing", "connected_to": []}
+        ]
+        prompt = build_diagram_improvement_prompt(components, [], [])
+        assert "comp-1" in prompt
+        assert "Gateway" in prompt
+
+    def test_no_components_uses_placeholder(self):
+        prompt = build_diagram_improvement_prompt([], [], [])
+        assert "no components were detected" in prompt
+
+    def test_includes_trust_boundaries(self):
+        boundaries = [{"name": "DMZ", "boundary_type": "network", "components_inside": ["comp-1"]}]
+        prompt = build_diagram_improvement_prompt([], [], boundaries)
+        assert "DMZ" in prompt
+        assert "comp-1" in prompt
+
+    def test_no_trust_boundaries_uses_placeholder(self):
+        prompt = build_diagram_improvement_prompt([], [], [])
+        assert "no trust boundaries were identified" in prompt
+
+    def test_includes_countermeasures_from_vulnerabilities(self):
+        vulnerabilities = [
+            {
+                "severity": "high",
+                "title": "SQL Injection",
+                "affected_component_id": "comp-1",
+                "countermeasures": ["Use parameterized queries", "Add a WAF", "Input validation"],
+            }
+        ]
+        prompt = build_diagram_improvement_prompt([], vulnerabilities, [])
+        assert "SQL Injection" in prompt
+        assert "Use parameterized queries" in prompt
+        assert "Add a WAF" in prompt
+
+    def test_no_vulnerabilities_uses_placeholder(self):
+        prompt = build_diagram_improvement_prompt([], [], [])
+        assert "no vulnerabilities were identified" in prompt
+
+    def test_diagram_summary_included_when_provided(self):
+        prompt = build_diagram_improvement_prompt([], [], [], diagram_summary="A simple web app.")
+        assert "A simple web app." in prompt
+
+    def test_no_summary_omits_summary_line(self):
+        prompt = build_diagram_improvement_prompt([], [], [])
+        assert "Original architecture summary:" not in prompt

@@ -29,9 +29,11 @@ from .image_loader import LoadedDiagram, load_diagram
 from .mermaid_generator import generate_mermaid_dfd
 from .prompts import (
     COMPONENT_DETECTION_SYSTEM_PROMPT,
+    DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
     STRIDE_ANALYSIS_SYSTEM_PROMPT,
     TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT,
     build_component_detection_prompt,
+    build_diagram_improvement_prompt,
     build_rag_query,
     build_stride_analysis_prompt,
     build_text_component_extraction_prompt,
@@ -61,6 +63,12 @@ _LLM_COMPONENT_CONFIDENCE = 0.75
 # while staying within what every supported provider/model accepts.
 _STRIDE_ANALYSIS_MAX_TOKENS = 8192
 
+# The improved-diagram SVG is a much simpler, single-value text response (no
+# nested vulnerability schema), so a smaller budget than the STRIDE analysis
+# call is sufficient while still comfortably fitting a moderately detailed
+# multi-component SVG.
+_IMPROVED_DIAGRAM_MAX_TOKENS = 4096
+
 _GENERIC_FILLER_COUNTERMEASURES = [
     "Aplique o princípio do menor privilégio ao componente afetado.",
     "Habilite logging centralizado e monitoramento/alertas para atividades anômalas neste componente.",
@@ -75,6 +83,12 @@ _CATEGORY_ALIASES = {
 }
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
+
+# Matches a fenced ```svg / ```xml / ``` block, same tolerance rationale as
+# _JSON_FENCE_RE: LLMs sometimes wrap output in a fence despite being told
+# not to.
+_SVG_FENCE_RE = re.compile(r"```(?:svg|xml)?\s*(.*?)\s*```", re.DOTALL)
+_SVG_TAG_RE = re.compile(r"<svg[\s\S]*?</svg>", re.IGNORECASE)
 
 
 class StrideEngineError(Exception):
@@ -138,6 +152,36 @@ def _extract_json(text: str) -> Any:
         )
     raise ValueError(
         f"Could not parse JSON from LLM response (last error: {last_error}).{truncation_hint} "
+        f"Raw snippet: {text[:300]!r}"
+    )
+
+
+def _extract_svg(text: str) -> str:
+    """Extract a standalone `<svg>...</svg>` document from an LLM response,
+    tolerating a markdown fence and/or leading/trailing prose around it
+    despite the system prompt explicitly asking for SVG-only output."""
+    text = (text or "").strip()
+
+    candidates = []
+    fence_match = _SVG_FENCE_RE.search(text)
+    if fence_match:
+        candidates.append(fence_match.group(1).strip())
+    candidates.append(text)
+    candidates = [c.strip() for c in candidates if c and c.strip()]
+
+    for candidate in candidates:
+        tag_match = _SVG_TAG_RE.search(candidate)
+        if tag_match:
+            return tag_match.group(0)
+
+    truncation_hint = ""
+    if "<svg" in text.lower() and "</svg>" not in text.lower():
+        truncation_hint = (
+            " An opening <svg> tag was found but no closing </svg>, which usually means the "
+            "LLM's output was cut off by the max_tokens limit -- try increasing max_tokens for this call."
+        )
+    raise ValueError(
+        f"Could not find a complete <svg>...</svg> document in the LLM response.{truncation_hint} "
         f"Raw snippet: {text[:300]!r}"
     )
 
@@ -516,4 +560,47 @@ def run_pipeline(
     )
 
 
-__all__ = ["StrideEngineError", "run_pipeline"]
+# ---------------------------------------------------------------------------
+# Optional, on-demand improved-diagram generation (user-requested in the UI).
+# ---------------------------------------------------------------------------
+def generate_improved_diagram_svg(report: StrideReport, provider: LLMProvider) -> str:
+    """Ask the LLM to produce a hardened/improved SVG version of the already
+    analyzed architecture, for a visual before/after comparison in the UI.
+
+    This is intentionally NOT part of `run_pipeline`: it costs an extra LLM
+    call and is only meant to run when the user explicitly opts in (per the
+    checkbox in `app/ui/page_analyze.py`), so it must never block or slow
+    down the main STRIDE analysis.
+
+    Args:
+        report: an already-built `StrideReport` (components/vulnerabilities/
+            trust_boundaries are read from it to ground the improved diagram
+            in the real findings).
+        provider: the active `LLMProvider`.
+
+    Returns:
+        A standalone `<svg>...</svg>` document as a string.
+
+    Raises:
+        StrideEngineError: if the LLM response does not contain a usable SVG.
+    """
+    prompt = build_diagram_improvement_prompt(
+        [c.model_dump() for c in report.components],
+        [v.model_dump() for v in report.vulnerabilities],
+        [b.model_dump() for b in report.trust_boundaries],
+        diagram_summary=report.diagram_summary,
+    )
+    raw = provider.chat(
+        system=DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
+        prompt=prompt,
+        temperature=0.3,
+        max_tokens=_IMPROVED_DIAGRAM_MAX_TOKENS,
+    )
+
+    try:
+        return _extract_svg(raw)
+    except ValueError as exc:
+        raise StrideEngineError(f"LLM did not return a usable improved-diagram SVG: {exc}") from exc
+
+
+__all__ = ["StrideEngineError", "run_pipeline", "generate_improved_diagram_svg"]
