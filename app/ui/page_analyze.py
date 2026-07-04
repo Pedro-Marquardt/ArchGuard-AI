@@ -50,6 +50,8 @@ def _build_provider(config: SidebarConfig) -> LLMProvider:
     kwargs = {}
     if config.provider_name == "ollama":
         kwargs["base_url"] = config.ollama_base_url
+    elif config.provider_name == "anthropic":
+        kwargs["model"] = config.anthropic_model
     return get_provider(config.provider_name, api_key=config.api_key, **kwargs)
 
 

@@ -23,6 +23,16 @@ _PROVIDER_LABELS = {
 }
 _LABEL_TO_PROVIDER = {v: k for k, v in _PROVIDER_LABELS.items()}
 
+# Claude models the user may choose between in the sidebar. Kept separate from
+# AnthropicProvider.DEFAULT_CHAT_MODEL so the UI's supported list can evolve
+# without touching the provider implementation.
+ANTHROPIC_MODEL_CHOICES = (
+    "claude-haiku-4-5-20251001",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+)
+_DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5"
+
 
 @dataclass
 class SidebarConfig:
@@ -31,6 +41,7 @@ class SidebarConfig:
     provider_name: str
     api_key: Optional[str]
     ollama_base_url: str
+    anthropic_model: str
 
     yolo_confidence_threshold: float
 
@@ -73,6 +84,7 @@ def render_sidebar() -> SidebarConfig:
 
     api_key: Optional[str] = None
     ollama_base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+    anthropic_model = _DEFAULT_ANTHROPIC_MODEL
 
     if provider_name == "ollama":
         ollama_base_url = st.sidebar.text_input(
@@ -97,6 +109,15 @@ def render_sidebar() -> SidebarConfig:
             st.sidebar.caption(
                 f"⚠️ Nenhuma chave informada. Defina `{env_var_name}` no `.env` para uso local, "
                 "ou informe a chave acima."
+            )
+
+        if provider_name == "anthropic":
+            anthropic_model = st.sidebar.selectbox(
+                "Modelo Claude",
+                options=list(ANTHROPIC_MODEL_CHOICES),
+                index=ANTHROPIC_MODEL_CHOICES.index(_DEFAULT_ANTHROPIC_MODEL),
+                key="sidebar_anthropic_model",
+                help="Modelo Claude usado para chat/visão nesta análise.",
             )
 
     # --- YOLO -----------------------------------------------------------
@@ -154,6 +175,7 @@ def render_sidebar() -> SidebarConfig:
         provider_name=provider_name,
         api_key=api_key,
         ollama_base_url=ollama_base_url,
+        anthropic_model=anthropic_model,
         yolo_confidence_threshold=yolo_confidence_threshold,
         rag_enabled=rag_enabled,
         chroma_host=chroma_host,
@@ -166,4 +188,4 @@ def render_sidebar() -> SidebarConfig:
     )
 
 
-__all__ = ["SidebarConfig", "render_sidebar"]
+__all__ = ["SidebarConfig", "render_sidebar", "ANTHROPIC_MODEL_CHOICES"]

@@ -162,7 +162,7 @@ um SDK fora de `app/llm/providers/`. A troca é feita **na sidebar da aplicaçã
 | Provider | Requer API key? | Observações |
 |---|---|---|
 | **ChatGPT (OpenAI)** | Sim | Texto: `gpt-4o-mini`; Visão: `gpt-4o`; Embeddings: `text-embedding-3-small` |
-| **Claude (Anthropic)** | Sim | `claude-sonnet-4`; embeddings não suportados nativamente → fallback local (`sentence-transformers`) |
+| **Claude (Anthropic)** | Sim | Modelo selecionável na sidebar: `claude-haiku-4-5-20251001`, `claude-sonnet-5` (padrão) ou `claude-opus-4-8`; embeddings não suportados nativamente → fallback local (`sentence-transformers`) |
 | **Ollama (local)** | Não | Aponta para `http://localhost:11434` por padrão; visão só funciona com modelos multimodais locais (ex. `llava`) |
 | **HuggingFace** | Sim | Via `InferenceClient`; visão depende do modelo suportar multimodalidade |
 
