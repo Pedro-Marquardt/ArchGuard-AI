@@ -1,0 +1,273 @@
+"""Prompt templates for ArchGuard-AI's LLM calls (component detection + STRIDE analysis).
+
+Adapted and generalized from `docs/workflow.md`'s reference pipeline (which was
+provider-specific/OpenAI-only) into provider-agnostic system/user prompt pairs
+usable through the `LLMProvider` interface (`chat()` / `vision()`).
+"""
+from __future__ import annotations
+
+from .schemas import ComponentType
+
+# ---------------------------------------------------------------------------
+# Inviolable scope guardrail -- included in every system prompt in this file.
+# ---------------------------------------------------------------------------
+SCOPE_GUARDRAIL = (
+    "You analyze EXCLUSIVELY software/cloud architecture diagrams (images, SVGs, "
+    "or draw.io/diagrams.net XML exports). You must NEVER analyze, review, "
+    "generate, complete, or discuss source code in any programming language, "
+    "even if the user explicitly asks you to -- that is permanently out of "
+    "scope for this tool. If the input or request appears to require source "
+    "code analysis rather than architecture-diagram analysis, say so plainly "
+    "and do not proceed with a source-code-style answer."
+)
+
+CLASS_DESCRIPTIONS = """\
+- actor: users, clients, external identity providers (IAM, Cognito, Azure AD), external third-party systems
+- gateway: load balancers, API gateways, CDNs, VPN endpoints, firewalls, DNS, reverse proxies
+- compute: VMs, containers, serverless functions (Lambda, Cloud Run, App Service), application servers
+- database: relational/NoSQL databases (RDS, DynamoDB, CosmosDB, BigQuery, PostgreSQL, MongoDB)
+- storage: object/block storage, file shares, backups (S3, Blob Storage, EBS, NFS)
+- message_bus: queues, topics, event buses (SQS, SNS, EventBridge, Service Bus, Kafka, Pub/Sub)"""
+
+# STRIDE x DFD-element applicability, condensed from RAG/01-stride-methodology-overview.md
+# so the model always has this "cheat sheet" even if the RAG retrieval misses it.
+STRIDE_DFD_APPLICABILITY = """\
+STRIDE category applicability by DFD element type (S=Spoofing, T=Tampering, R=Repudiation,
+I=Information Disclosure, D=Denial of Service, E=Elevation of Privilege):
+- Process (e.g. compute, gateway acting as a process): S, T, R, I, D, E -- all six apply
+- Data Store (e.g. database, storage, message_bus at rest): T, R (audit logs only), I, D -- NOT S or E
+- Data Flow (connections between components): T, I, D -- NOT S, R or E
+- External Entity (e.g. actor): S, R -- NOT T, I, D or E"""
+
+TRUST_BOUNDARY_HEURISTIC = """\
+Infer trust boundaries even when none are explicitly drawn in the diagram. Use this heuristic:
+- "Internet" / public boundary: actors and any internet-facing gateway (public load balancer, public API gateway, CDN)
+- "DMZ" / edge boundary: gateways that sit between the public internet and internal services
+- "Private Network" / internal boundary: compute and message_bus components not directly internet-facing
+- "Data Tier": databases and storage, which should normally sit behind the most restrictive boundary
+A component crossing from a lower-trust to a higher-trust boundary (e.g. actor -> gateway -> compute -> database)
+is exactly where the most severe threats concentrate -- pay special attention to these crossing points."""
+
+ANALYSIS_PERSPECTIVE_INSTRUCTION = (
+    "For every vulnerability you report, explicitly analyze it from the perspective of the "
+    "specific component or data flow being attacked (not a generic system-wide view). Ask: "
+    "'if I were attacking THIS component/flow specifically, what would I try?' This reduces "
+    "misclassification between STRIDE categories."
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. Component detection (image-based LLM Vision fallback, used when YOLO's
+#    average confidence is below threshold or it found zero detections).
+# ---------------------------------------------------------------------------
+COMPONENT_DETECTION_SYSTEM_PROMPT = f"""\
+{SCOPE_GUARDRAIL}
+
+You are a software architecture diagram analyst. Your only job right now is to identify \
+every visible component in the supplied diagram image and classify each one.
+
+Component categories and classification rules:
+{CLASS_DESCRIPTIONS}
+
+If a component does not clearly fit any of the 6 categories, classify it as "unknown" rather \
+than guessing -- do not force a bad fit.
+
+You must respond with ONLY a single valid JSON array, no markdown code fences, no explanations \
+before or after it."""
+
+
+def build_component_detection_prompt() -> str:
+    """User-turn prompt paired with `COMPONENT_DETECTION_SYSTEM_PROMPT` for `provider.vision()`."""
+    return (
+        "Analyze this architecture diagram image. Identify every distinct component "
+        "(box, icon, or labeled shape) and return a JSON array where each item has exactly "
+        "this shape:\n"
+        '{"name": "<short label as shown/implied in the diagram>", '
+        '"type": "<actor|gateway|compute|database|storage|message_bus|unknown>", '
+        '"description": "<1 sentence, include cloud provider/technology if identifiable>", '
+        '"trust_level": "<internet-facing|internal|restricted|unknown>", '
+        '"connected_to": ["<name of another component this one has a direct data flow with>", ...]}\n\n'
+        "Return ONLY the JSON array."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Text-only component extraction -- used for XML (draw.io/diagrams.net)
+#    uploads where `LoadedDiagram.image` is None but `text_hints` were parsed
+#    from mxCell labels via lxml (see app/core/image_loader.py).
+# ---------------------------------------------------------------------------
+TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT = f"""\
+{SCOPE_GUARDRAIL}
+
+You are a software architecture diagram analyst. You will receive a list of text labels \
+extracted from the shapes of a draw.io/diagrams.net XML diagram (the visual rendering is \
+not available, only the text labels). Infer the components and their likely categories \
+from these labels alone.
+
+Component categories and classification rules:
+{CLASS_DESCRIPTIONS}
+
+If a label is ambiguous or clearly not an architecture component (e.g. a stray annotation), \
+omit it rather than forcing a classification.
+
+You must respond with ONLY a single valid JSON array, no markdown code fences, no explanations \
+before or after it."""
+
+
+def build_text_component_extraction_prompt(text_hints: list[str]) -> str:
+    """User-turn prompt paired with `TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT` for `provider.chat()`."""
+    labels = "\n".join(f"- {hint}" for hint in text_hints)
+    return (
+        "The following text labels were extracted from shapes in an architecture diagram "
+        "(draw.io/diagrams.net XML export, no image render available):\n\n"
+        f"{labels}\n\n"
+        "Return a JSON array where each item has exactly this shape:\n"
+        '{"name": "<label, cleaned up>", '
+        '"type": "<actor|gateway|compute|database|storage|message_bus|unknown>", '
+        '"description": "<1 sentence, include cloud provider/technology if identifiable>", '
+        '"trust_level": "<internet-facing|internal|restricted|unknown>", '
+        '"connected_to": ["<name of another label this one likely connects to>", ...]}\n\n'
+        "Return ONLY the JSON array."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. STRIDE analysis (main engine call) -- text-only `provider.chat()`, fed
+#    the already-detected components + trust-boundary heuristic + RAG context.
+# ---------------------------------------------------------------------------
+STRIDE_ANALYSIS_SYSTEM_PROMPT = f"""\
+{SCOPE_GUARDRAIL}
+
+You are a senior application security engineer specializing in STRIDE threat modeling.
+
+{STRIDE_DFD_APPLICABILITY}
+
+{TRUST_BOUNDARY_HEURISTIC}
+
+{ANALYSIS_PERSPECTIVE_INSTRUCTION}
+
+Rules:
+1. Every vulnerability MUST list at least 3 concrete, actionable countermeasures.
+2. Every vulnerability MUST reference one real `affected_component_id` from the component \
+list you are given -- never invent a new id.
+3. Assign `implementation_priority` from 1 (implement immediately) to 5 (backlog).
+4. Use the supplied STRIDE knowledge-base excerpts as authoritative context; prefer them over \
+generic/parametric knowledge when they are relevant to the specific finding.
+5. `overall_risk_score` (0-10) must reflect the aggregate severity and count of findings, not \
+just the single worst finding.
+6. `data_flows` must use only real component ids from the list you are given, both as \
+`from_id` and `to_id`. Infer the flows from each component's `connected_to` hints and typical \
+architecture patterns (e.g. actor -> gateway -> compute -> database) when not obvious.
+
+You must respond with ONLY a single valid JSON object matching exactly this shape, no markdown \
+code fences, no explanations before or after it:
+{{
+  "diagram_summary": "<2-4 sentence plain-language summary of the architecture>",
+  "trust_boundaries": [
+    {{"name": "<string>", "boundary_type": "<internet|dmz|private-subnet|data-tier|other>", "components_inside": ["<component id>", ...]}}
+  ],
+  "component_enrichment": [
+    {{"id": "<component id>", "trust_level": "<internet-facing|internal|restricted>", "description": "<enriched 1-sentence description>"}}
+  ],
+  "data_flows": [
+    {{"from_id": "<component id>", "to_id": "<component id>", "label": "<short verb phrase, e.g. 'reads/writes', 'publishes to', 'authenticates via'>"}}
+  ],
+  "vulnerabilities": [
+    {{
+      "category": "<spoofing|tampering|repudiation|information_disclosure|denial_of_service|elevation_of_privilege>",
+      "severity": "<critical|high|medium|low|informational>",
+      "title": "<short string>",
+      "description": "<string>",
+      "affected_component_id": "<component id from the list you were given>",
+      "attack_vector": "<string>",
+      "impact": "<string>",
+      "countermeasures": ["<string>", "<string>", "<string>", "..."],
+      "cve_references": ["<string>", "..."],
+      "cwe_references": ["<string>", "..."],
+      "implementation_priority": 1
+    }}
+  ],
+  "overall_risk_score": 0.0,
+  "executive_summary": "<2-4 sentence non-technical summary for stakeholders>",
+  "critical_findings": ["<string>", "..."],
+  "priority_actions": ["<string>", "..."]
+}}"""
+
+
+def _format_components_for_prompt(components: list[dict]) -> str:
+    lines = []
+    for comp in components:
+        lines.append(
+            f"- id: {comp['id']} | name: {comp['name']} | type: {comp['type']} | "
+            f"trust_level: {comp.get('trust_level', 'unknown')} | "
+            f"connected_to: {comp.get('connected_to', [])} | "
+            f"description: {comp.get('description', '')}"
+        )
+    return "\n".join(lines) if lines else "(no components were detected)"
+
+
+def build_stride_analysis_prompt(
+    components: list[dict],
+    rag_context: list[str],
+    diagram_summary_hint: str = "",
+) -> str:
+    """Build the user-turn prompt for the main STRIDE analysis `provider.chat()` call.
+
+    Args:
+        components: list of dicts with at least id/name/type (as produced by
+            `ArchitectureComponent.model_dump()`), used so the LLM can
+            reference real `affected_component_id` / `components_inside` values.
+        rag_context: text chunks retrieved from the STRIDE knowledge base
+            (`RagStore.query_texts`), injected as authoritative context.
+        diagram_summary_hint: optional short hint (e.g. filename or
+            detection-source note) to steer the diagram_summary field.
+    """
+    components_block = _format_components_for_prompt(components)
+    rag_block = (
+        "\n\n---\n\n".join(rag_context)
+        if rag_context
+        else "(no additional STRIDE knowledge-base context retrieved)"
+    )
+
+    hint_line = f"Context hint: {diagram_summary_hint}\n\n" if diagram_summary_hint else ""
+
+    return (
+        f"{hint_line}"
+        f"Detected architecture components:\n{components_block}\n\n"
+        f"STRIDE knowledge-base context (authoritative reference material):\n{rag_block}\n\n"
+        "Perform a complete STRIDE threat model of this architecture using the components "
+        "and context above. Follow the JSON response shape specified in the system prompt exactly."
+    )
+
+
+def build_rag_query(components: list[dict]) -> str:
+    """Build a RAG query string from the detected component types (+ a generic STRIDE framing).
+
+    Used by `stride_engine.run_pipeline` to retrieve the most relevant knowledge-base
+    chunks before calling the main STRIDE analysis prompt.
+    """
+    types_present = sorted({comp["type"] for comp in components}) if components else []
+    type_names = [ComponentType(t).value.replace("_", " ") for t in types_present]
+    types_str = ", ".join(type_names) if type_names else "generic cloud/software architecture"
+    return (
+        f"STRIDE threat modeling for an architecture containing: {types_str}. "
+        "Trust boundaries, data flow attacks, spoofing, tampering, repudiation, "
+        "information disclosure, denial of service, elevation of privilege, "
+        "and recommended countermeasures for these component types."
+    )
+
+
+__all__ = [
+    "SCOPE_GUARDRAIL",
+    "CLASS_DESCRIPTIONS",
+    "STRIDE_DFD_APPLICABILITY",
+    "TRUST_BOUNDARY_HEURISTIC",
+    "ANALYSIS_PERSPECTIVE_INSTRUCTION",
+    "COMPONENT_DETECTION_SYSTEM_PROMPT",
+    "build_component_detection_prompt",
+    "TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT",
+    "build_text_component_extraction_prompt",
+    "STRIDE_ANALYSIS_SYSTEM_PROMPT",
+    "build_stride_analysis_prompt",
+    "build_rag_query",
+]

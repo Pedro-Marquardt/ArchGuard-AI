@@ -1,0 +1,1 @@
+"""Outbound notifications (ntfy.sh)."""

@@ -1,0 +1,46 @@
+# Local Python virtual environment (Docker installs its own deps via requirements.txt)
+.venv/
+venv/
+env/
+
+# Version control
+.git/
+.gitignore
+
+# Python cache/build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Notebooks / dataset-builder assets (not needed at runtime, only used to produce models/RAG offline)
+jupyter/
+.ipynb_checkpoints/
+datasets/
+runs/
+aws-icons/
+azure-icons/
+gcp-icons/
+
+# Docs not needed inside the running container
+docs/
+PROMPT_MASTER_ARCHGUARD.md
+README.md
+
+# Local-only env/config files (real secrets, IDE settings)
+.env
+.env.*.local
+.vscode/
+.idea/
+
+# Tests are not needed to run the app in production images
+tests/
+pytest.ini
+
+# Streamlit local runtime state (config.toml is fine to keep, cache dirs are not)
+.streamlit/cache/

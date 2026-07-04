@@ -1,16 +1,54 @@
 services:
   chromadb:
-    image: chromadb/chroma:latest
+    # Pinned (not `:latest`) to match the `chromadb==0.5.5` Python client in
+    # requirements.txt: the client's HttpClient validates the server's tenant
+    # via the deprecated v1 API, which newer server images (that only speak
+    # v2) reject with HTTP 410 Gone. Keep client/server versions in lockstep.
+    image: chromadb/chroma:0.5.5
     container_name: archguard-chromadb
     ports:
       - "8000:8000"
-    environment:
-      - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_TOKEN}
-      - CHROMA_SERVER_AUTHN_CREDENTIALS_PROVIDER=chromadb.auth.token_authn.TokenAuthCredentialsProvider
-      - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
-      - CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization
+    # Token auth is OFF by default so `docker compose up -d chromadb` works
+    # out of the box with the blank CHROMA_TOKEN in .env.example (chromadb's
+    # server crashes on startup if CHROMA_SERVER_AUTHN_PROVIDER is set but no
+    # actual credentials value is supplied). To enable auth for a
+    # non-local/shared deployment: set CHROMA_TOKEN in .env, then uncomment
+    # the 4 lines below (RagStore/scripts/ingest_rag.py already forward the
+    # token as an Authorization header whenever CHROMA_TOKEN is non-empty).
+    environment: []
+      # - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_TOKEN}
+      # - CHROMA_SERVER_AUTHN_CREDENTIALS_PROVIDER=chromadb.auth.token_authn.TokenAuthCredentialsProvider
+      # - CHROMA_SERVER_AUTHN_PROVIDER=chromadb.auth.token_authn.TokenAuthenticationServerProvider
+      # - CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization
     volumes:
       - chromadb_data:/chroma/chroma
 
+  app:
+    build: .
+    container_name: archguard-app
+    ports:
+      - "8501:8501"
+    environment:
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - CHROMA_TOKEN=${CHROMA_TOKEN:-}
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - YOLO_MODEL_PATH=/app/models/archguard-v1.onnx
+    depends_on:
+      - chromadb
+    volumes:
+      - ./models:/app/models:ro
+      - ./RAG:/app/RAG:ro
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: archguard-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    profiles: ["local-llm"] # only starts with: docker compose --profile local-llm up
+
 volumes:
   chromadb_data:
+  ollama_data:
