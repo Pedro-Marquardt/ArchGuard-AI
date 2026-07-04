@@ -186,6 +186,29 @@ class TestExtractJson:
         with pytest.raises(ValueError):
             _extract_json("")
 
+    def test_trailing_extra_data_after_fenced_json_is_tolerated(self):
+        # Regression test: LLM ignored the "JSON only" instruction and added
+        # prose after a complete, well-formed object. json.loads alone raises
+        # "Extra data"; raw_decode should recover the first complete value.
+        text = '```json\n{"a": 1, "b": [1, 2]}\n```\nHope this analysis helps!'
+        assert _extract_json(text) == {"a": 1, "b": [1, 2]}
+
+    def test_trailing_extra_data_without_any_fence_is_tolerated(self):
+        text = '{"a": 1}\nSome trailing commentary the model was not asked for.'
+        assert _extract_json(text) == {"a": 1}
+
+    def test_truncated_response_error_mentions_max_tokens_hint(self):
+        # Response cut off mid-string (as happens when max_tokens is too low
+        # for a large STRIDE JSON report): opening fence, no closing fence.
+        text = '```json\n{"diagram_summary": "The architecture consists of an incomplete'
+        with pytest.raises(ValueError, match="max_tokens"):
+            _extract_json(text)
+
+    def test_complete_response_does_not_trigger_truncation_hint(self):
+        with pytest.raises(ValueError) as exc_info:
+            _extract_json("this is not json at all, no fences here")
+        assert "max_tokens" not in str(exc_info.value)
+
 
 # ---------------------------------------------------------------------------
 # _clamp_float / _clamp_int

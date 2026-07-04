@@ -54,6 +54,13 @@ from .vision_detector import DEFAULT_CONFIDENCE_THRESHOLD, Detection, YoloDetect
 # false precision.
 _LLM_COMPONENT_CONFIDENCE = 0.75
 
+# The STRIDE analysis response schema is large (per-vulnerability description,
+# attack_vector, impact, >=3 countermeasures, CVE/CWE refs, ...); 4096 tokens
+# is often not enough for diagrams with many components and gets the response
+# cut off mid-JSON. 8192 comfortably covers realistic multi-component diagrams
+# while staying within what every supported provider/model accepts.
+_STRIDE_ANALYSIS_MAX_TOKENS = 8192
+
 _GENERIC_FILLER_COUNTERMEASURES = [
     "Apply the principle of least privilege to the affected component.",
     "Enable centralized logging and monitoring/alerting for anomalous activity on this component.",
@@ -78,28 +85,61 @@ class StrideEngineError(Exception):
 # JSON extraction (tolerant of markdown fences / leading-trailing prose that
 # LLMs sometimes add despite explicit "JSON only" instructions).
 # ---------------------------------------------------------------------------
+_JSON_DECODER = json.JSONDecoder()
+
+
 def _extract_json(text: str) -> Any:
     text = (text or "").strip()
-    candidates = [text]
 
+    # Fenced content is tried first: it's the most reliable candidate when the
+    # LLM wraps its answer in ```json ... ``` despite being told not to.
+    candidates = []
     fence_match = _JSON_FENCE_RE.search(text)
     if fence_match:
         candidates.append(fence_match.group(1).strip())
+    candidates.append(text)
 
     for open_ch, close_ch in (("{", "}"), ("[", "]")):
         start, end = text.find(open_ch), text.rfind(close_ch)
         if start != -1 and end != -1 and end > start:
             candidates.append(text[start : end + 1])
+    candidates = [c.strip() for c in candidates if c and c.strip()]
 
     last_error: Optional[Exception] = None
+
+    # Pass 1 (strict): try every candidate with plain `json.loads`. This is
+    # tried across *all* candidates before falling back to anything tolerant,
+    # so a well-formed later candidate (e.g. the outermost "[...]" match) is
+    # never shadowed by a premature partial parse of an earlier one.
     for candidate in candidates:
         try:
             return json.loads(candidate)
         except json.JSONDecodeError as exc:
             last_error = exc
-            continue
 
-    raise ValueError(f"Could not parse JSON from LLM response (last error: {last_error}). Raw snippet: {text[:300]!r}")
+    # Pass 2 (tolerant): only reached if nothing parsed strictly. `raw_decode`
+    # returns the first complete JSON value and ignores anything left over
+    # afterwards -- this recovers cases where the LLM appended trailing
+    # prose/duplicate content after an otherwise well-formed object, exactly
+    # the "Extra data" class of failures that `json.loads` treats as fatal.
+    for candidate in candidates:
+        try:
+            value, _end = _JSON_DECODER.raw_decode(candidate)
+            return value
+        except json.JSONDecodeError as exc:
+            last_error = exc
+
+    truncation_hint = ""
+    if text.startswith("```") and "```" not in text[3:]:
+        truncation_hint = (
+            " The response has an opening ```json fence but no closing fence, which usually means "
+            "the LLM's output was cut off by the max_tokens limit before it finished writing the JSON -- "
+            "try increasing max_tokens for this call."
+        )
+    raise ValueError(
+        f"Could not parse JSON from LLM response (last error: {last_error}).{truncation_hint} "
+        f"Raw snippet: {text[:300]!r}"
+    )
 
 
 def _clamp_float(value: Any, lo: float, hi: float, default: Optional[float] = None) -> float:
@@ -259,7 +299,12 @@ def _run_stride_analysis(
     prompt = build_stride_analysis_prompt(
         [c.model_dump() for c in components], rag_context, diagram_summary_hint=diagram_hint
     )
-    raw = provider.chat(system=STRIDE_ANALYSIS_SYSTEM_PROMPT, prompt=prompt, temperature=0.2, max_tokens=4096)
+    raw = provider.chat(
+        system=STRIDE_ANALYSIS_SYSTEM_PROMPT,
+        prompt=prompt,
+        temperature=0.2,
+        max_tokens=_STRIDE_ANALYSIS_MAX_TOKENS,
+    )
 
     try:
         parsed = _extract_json(raw)
