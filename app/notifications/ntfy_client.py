@@ -74,9 +74,9 @@ def notify_analysis_complete(
         return None
 
     message = (
-        f"Risk score: {report.overall_risk_score:.1f}/10 ({report.risk_band.upper()})\n"
-        f"Threats found: {len(report.vulnerabilities)}\n"
-        f"Components analyzed: {len(report.components)}"
+        f"Pontuação de risco: {report.overall_risk_score:.1f}/10 ({report.risk_band.upper()})\n"
+        f"Ameaças encontradas: {len(report.vulnerabilities)}\n"
+        f"Componentes analisados: {len(report.components)}"
     )
     return _safe_publish(
         base_url,

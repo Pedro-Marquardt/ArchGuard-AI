@@ -17,7 +17,7 @@ def _component(comp_id: str, name: str, comp_type: ComponentType, connected_to=N
 class TestEmptyAndBasicRendering:
     def test_empty_components_returns_placeholder(self):
         result = generate_mermaid_dfd([])
-        assert result == 'graph LR\n    empty["No components detected"]'
+        assert result == 'graph LR\n    empty["Nenhum componente detectado"]'
 
     def test_single_component_no_edges(self):
         comp = _component("comp-1", "Web App", ComponentType.COMPUTE)

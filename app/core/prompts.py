@@ -55,6 +55,32 @@ ANALYSIS_PERSPECTIVE_INSTRUCTION = (
     "misclassification between STRIDE categories."
 )
 
+# ---------------------------------------------------------------------------
+# Output-language directive -- included in every system prompt in this file.
+# The RAG knowledge base (RAG/*.md) is written in English and is injected into
+# the STRIDE analysis prompt as authoritative context; without an explicit
+# instruction the LLM tends to mirror that English context in its own output.
+# This directive forces all *free-text* values to Brazilian Portuguese while
+# explicitly preserving the JSON keys and the fixed English enum values
+# (component "type", vulnerability "category"/"severity", "boundary_type",
+# "trust_level", detection "source", etc.) that the rest of the pipeline
+# (stride_engine.py, schemas.py) parses programmatically and must not change.
+# ---------------------------------------------------------------------------
+LANGUAGE_INSTRUCTION = (
+    "LANGUAGE REQUIREMENT: Write every free-text value in Brazilian Portuguese (pt-BR) -- "
+    "this includes (but is not limited to) all names, descriptions, summaries, titles, attack "
+    "vectors, impacts, countermeasures, findings, and priority actions. Do this even if the "
+    "reference/context material you are given (e.g. a STRIDE knowledge base excerpt) is written "
+    "in English or another language -- translate the meaning, do not copy the source language. "
+    "The ONLY exceptions, which must remain EXACTLY as specified and in English, are: JSON key "
+    "names, the fixed enum values themselves (e.g. component `type` values such as `actor`, "
+    "`gateway`, `compute`, `database`, `storage`, `message_bus`, `unknown`; vulnerability "
+    "`category` values such as `spoofing`, `tampering`, `repudiation`, `information_disclosure`, "
+    "`denial_of_service`, `elevation_of_privilege`; `severity` values such as `critical`, `high`, "
+    "`medium`, `low`, `informational`; `trust_level`/`boundary_type` values), and technical "
+    "identifiers such as CVE/CWE references, component ids, and technology/product names."
+)
+
 
 # ---------------------------------------------------------------------------
 # 1. Component detection (image-based LLM Vision fallback, used when YOLO's
@@ -62,6 +88,8 @@ ANALYSIS_PERSPECTIVE_INSTRUCTION = (
 # ---------------------------------------------------------------------------
 COMPONENT_DETECTION_SYSTEM_PROMPT = f"""\
 {SCOPE_GUARDRAIL}
+
+{LANGUAGE_INSTRUCTION}
 
 You are a software architecture diagram analyst. Your only job right now is to identify \
 every visible component in the supplied diagram image and classify each one.
@@ -98,6 +126,8 @@ def build_component_detection_prompt() -> str:
 # ---------------------------------------------------------------------------
 TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT = f"""\
 {SCOPE_GUARDRAIL}
+
+{LANGUAGE_INSTRUCTION}
 
 You are a software architecture diagram analyst. You will receive a list of text labels \
 extracted from the shapes of a draw.io/diagrams.net XML diagram (the visual rendering is \
@@ -137,6 +167,8 @@ def build_text_component_extraction_prompt(text_hints: list[str]) -> str:
 # ---------------------------------------------------------------------------
 STRIDE_ANALYSIS_SYSTEM_PROMPT = f"""\
 {SCOPE_GUARDRAIL}
+
+{LANGUAGE_INSTRUCTION}
 
 You are a senior application security engineer specializing in STRIDE threat modeling.
 
@@ -263,6 +295,7 @@ __all__ = [
     "STRIDE_DFD_APPLICABILITY",
     "TRUST_BOUNDARY_HEURISTIC",
     "ANALYSIS_PERSPECTIVE_INSTRUCTION",
+    "LANGUAGE_INSTRUCTION",
     "COMPONENT_DETECTION_SYSTEM_PROMPT",
     "build_component_detection_prompt",
     "TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT",

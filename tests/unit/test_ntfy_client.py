@@ -179,8 +179,8 @@ class TestNotifyAnalysisComplete:
         _, kwargs = mock_post.call_args
         message = kwargs["data"].decode("utf-8")
         assert "6.5/10" in message
-        assert "Threats found: 2" in message
-        assert "Components analyzed: 0" in message
+        assert "Ameaças encontradas: 2" in message
+        assert "Componentes analisados: 0" in message
 
     def test_returns_response_on_success(self, mocker):
         mock_post, response = _mock_response(mocker, status_code=200)

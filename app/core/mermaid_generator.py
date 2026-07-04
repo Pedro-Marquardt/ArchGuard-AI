@@ -85,7 +85,7 @@ def generate_mermaid_dfd(
         A Mermaid `graph LR` definition string (no ```mermaid fences).
     """
     if not components:
-        return 'graph LR\n    empty["No components detected"]'
+        return 'graph LR\n    empty["Nenhum componente detectado"]'
 
     lookup = _build_lookup(components)
     lines = ["graph LR"]

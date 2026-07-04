@@ -44,7 +44,7 @@ def _render_risk_gauge(report: StrideReport) -> None:
             mode="gauge+number",
             value=report.overall_risk_score,
             number={"suffix": " / 10"},
-            title={"text": f"Overall Risk Score ({band.upper()})"},
+            title={"text": f"Pontuação Geral de Risco ({band.upper()})"},
             gauge={
                 "axis": {"range": [0, 10]},
                 "bar": {"color": risk_color(band)},

@@ -136,7 +136,7 @@ def _render_report(report: StrideReport) -> None:
 
     band = report.risk_band
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Risk Score", f"{report.overall_risk_score:.1f} / 10")
+    col1.metric("Pontuação de Risco", f"{report.overall_risk_score:.1f} / 10")
     col2.metric("Nível de Risco", band.upper())
     col3.metric("Componentes", len(report.components))
     col4.metric("Ameaças", len(report.vulnerabilities))
@@ -168,7 +168,7 @@ def _render_report(report: StrideReport) -> None:
                     "Tipo": c.type.value,
                     "Confiança": f"{c.confidence * 100:.0f}%",
                     "Fonte": c.source.value,
-                    "Trust Level": c.trust_level,
+                    "Nível de Confiança": c.trust_level,
                 }
                 for c in report.components
             ]

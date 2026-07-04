@@ -154,15 +154,15 @@ class TestMarkdownExporter:
         text = render_markdown(_full_report())
         for heading in [
             "# ArchGuard-AI",
-            "## Overall Risk Score",
-            "## Diagram Summary",
-            "## Executive Summary",
-            "## Critical Findings",
-            "## Architecture Components",
-            "## STRIDE Matrix",
-            "## Vulnerabilities by Severity",
-            "## Priority Action Plan",
-            "## Data Flow Diagram (Mermaid)",
+            "## Pontuação Geral de Risco",
+            "## Resumo do Diagrama",
+            "## Resumo Executivo",
+            "## Achados Críticos",
+            "## Componentes da Arquitetura",
+            "## Matriz STRIDE",
+            "## Vulnerabilidades por Severidade",
+            "## Plano de Ação Priorizado",
+            "## Diagrama de Fluxo de Dados (Mermaid)",
         ]:
             assert heading in text, f"missing heading: {heading}"
 
@@ -195,9 +195,9 @@ class TestMarkdownExporter:
 
     def test_empty_report_shows_placeholders(self):
         text = render_markdown(_empty_report())
-        assert "No components were detected." in text
-        assert "No vulnerabilities were identified." in text
-        assert "No priority actions were provided." in text
+        assert "Nenhum componente foi detectado." in text
+        assert "Nenhuma vulnerabilidade foi identificada." in text
+        assert "Nenhuma ação prioritária foi fornecida." in text
         # No severity section headers should appear since there are 0 vulns.
         assert "### CRITICAL" not in text
 

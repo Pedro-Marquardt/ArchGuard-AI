@@ -97,27 +97,27 @@ def _cover_page(report: StrideReport, styles) -> list:
     return [
         Spacer(1, 4 * cm),
         Paragraph("ArchGuard-AI", styles["CoverTitle"]),
-        Paragraph("STRIDE Threat Model Report", styles["CoverSubtitle"]),
+        Paragraph("Relatório de Modelagem de Ameaças STRIDE", styles["CoverSubtitle"]),
         Paragraph(f'<font color="{band_hex}">{report.overall_risk_score:.1f} / 10</font>', styles["RiskScoreBig"]),
-        Paragraph(f'<font color="{band_hex}">Overall Risk: {band.upper()}</font>', styles["RiskBandLabel"]),
-        Paragraph(f"Analysis ID: {_escape(report.analysis_id)}", styles["MetaLine"]),
-        Paragraph(f"Generated at: {report.generated_at.isoformat()}", styles["MetaLine"]),
-        Paragraph(f"LLM Provider: {_escape(report.llm_provider_used) or 'n/a'}", styles["MetaLine"]),
-        Paragraph(f"Detection confidence (avg): {report.detection_confidence_avg * 100:.0f}%", styles["MetaLine"]),
+        Paragraph(f'<font color="{band_hex}">Risco Geral: {band.upper()}</font>', styles["RiskBandLabel"]),
+        Paragraph(f"ID da Análise: {_escape(report.analysis_id)}", styles["MetaLine"]),
+        Paragraph(f"Gerado em: {report.generated_at.isoformat()}", styles["MetaLine"]),
+        Paragraph(f"Provedor LLM: {_escape(report.llm_provider_used) or 'n/a'}", styles["MetaLine"]),
+        Paragraph(f"Confiança média de detecção: {report.detection_confidence_avg * 100:.0f}%", styles["MetaLine"]),
         Spacer(1, 1.2 * cm),
-        Paragraph("Executive Summary", styles["SectionHeading"]),
+        Paragraph("Resumo Executivo", styles["SectionHeading"]),
         Paragraph(_escape(report.executive_summary) or "-", styles["Normal"]),
         PageBreak(),
     ]
 
 
 def _components_section(report: StrideReport, styles) -> list:
-    elements: list = [Paragraph(f"Architecture Components ({len(report.components)})", styles["SectionHeading"])]
+    elements: list = [Paragraph(f"Componentes da Arquitetura ({len(report.components)})", styles["SectionHeading"])]
     if not report.components:
-        elements.append(Paragraph("No components were detected.", styles["Normal"]))
+        elements.append(Paragraph("Nenhum componente foi detectado.", styles["Normal"]))
         return elements
 
-    rows = [["Name", "Type", "Trust Level", "Source", "Confidence"]]
+    rows = [["Nome", "Tipo", "Nível de Confiança", "Origem", "Confiança"]]
     for c in report.components:
         rows.append(
             [
@@ -139,12 +139,12 @@ def _vulnerability_detail(vuln, component_names: dict[str, str], styles) -> list
     comp_name = component_names.get(vuln.affected_component_id, vuln.affected_component_id)
     elements = [
         Paragraph(f"[{_escape(vuln.category.value)}] {_escape(vuln.title)}", styles["FindingTitle"]),
-        Paragraph(f"<b>Affected:</b> {_escape(comp_name)}", styles["FindingBody"]),
-        Paragraph(f"<b>Description:</b> {_escape(vuln.description)}", styles["FindingBody"]),
-        Paragraph(f"<b>Attack vector:</b> {_escape(vuln.attack_vector)}", styles["FindingBody"]),
-        Paragraph(f"<b>Impact:</b> {_escape(vuln.impact)}", styles["FindingBody"]),
+        Paragraph(f"<b>Afetado:</b> {_escape(comp_name)}", styles["FindingBody"]),
+        Paragraph(f"<b>Descrição:</b> {_escape(vuln.description)}", styles["FindingBody"]),
+        Paragraph(f"<b>Vetor de ataque:</b> {_escape(vuln.attack_vector)}", styles["FindingBody"]),
+        Paragraph(f"<b>Impacto:</b> {_escape(vuln.impact)}", styles["FindingBody"]),
         Paragraph(
-            f"<b>Countermeasures:</b> {'; '.join(_escape(cm) for cm in vuln.countermeasures)}", styles["FindingBody"]
+            f"<b>Contramedidas:</b> {'; '.join(_escape(cm) for cm in vuln.countermeasures)}", styles["FindingBody"]
         ),
     ]
     if vuln.cve_references:
@@ -156,9 +156,9 @@ def _vulnerability_detail(vuln, component_names: dict[str, str], styles) -> list
 
 
 def _vulnerabilities_section(report: StrideReport, styles) -> list:
-    elements: list = [Paragraph(f"Vulnerabilities ({len(report.vulnerabilities)})", styles["SectionHeading"])]
+    elements: list = [Paragraph(f"Vulnerabilidades ({len(report.vulnerabilities)})", styles["SectionHeading"])]
     if not report.vulnerabilities:
-        elements.append(Paragraph("No vulnerabilities were identified.", styles["Normal"]))
+        elements.append(Paragraph("Nenhuma vulnerabilidade foi identificada.", styles["Normal"]))
         return elements
 
     component_names = {c.id: c.name for c in report.components}
@@ -174,7 +174,7 @@ def _vulnerabilities_section(report: StrideReport, styles) -> list:
         sev_hex = _SEVERITY_HEX.get(severity.value, "#333333")
         elements.append(Paragraph(f'<font color="{sev_hex}">{severity.value.upper()} ({len(vulns)})</font>', styles["SubHeading"]))
 
-        rows = [["Category", "Title", "Affected Component", "Priority"]]
+        rows = [["Categoria", "Título", "Componente Afetado", "Prioridade"]]
         for vuln in vulns:
             comp_name = component_names.get(vuln.affected_component_id, vuln.affected_component_id)
             rows.append(
@@ -197,9 +197,9 @@ def _vulnerabilities_section(report: StrideReport, styles) -> list:
 
 
 def _priority_actions_section(report: StrideReport, styles) -> list:
-    elements: list = [Paragraph("Priority Action Plan", styles["SectionHeading"])]
+    elements: list = [Paragraph("Plano de Ação Priorizado", styles["SectionHeading"])]
     if not report.priority_actions:
-        elements.append(Paragraph("No priority actions were provided.", styles["Normal"]))
+        elements.append(Paragraph("Nenhuma ação prioritária foi fornecida.", styles["Normal"]))
         return elements
     for i, action in enumerate(report.priority_actions, start=1):
         elements.append(Paragraph(f"{i}. {_escape(action)}", styles["Normal"]))

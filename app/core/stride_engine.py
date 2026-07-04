@@ -62,9 +62,9 @@ _LLM_COMPONENT_CONFIDENCE = 0.75
 _STRIDE_ANALYSIS_MAX_TOKENS = 8192
 
 _GENERIC_FILLER_COUNTERMEASURES = [
-    "Apply the principle of least privilege to the affected component.",
-    "Enable centralized logging and monitoring/alerting for anomalous activity on this component.",
-    "Review and follow the cloud/vendor provider's security best practices for this component type.",
+    "Aplique o princípio do menor privilégio ao componente afetado.",
+    "Habilite logging centralizado e monitoramento/alertas para atividades anômalas neste componente.",
+    "Revise e siga as melhores práticas de segurança do provedor de nuvem/fornecedor para este tipo de componente.",
 ]
 
 _TYPE_ALIASES = {"message bus": "message_bus", "messagebus": "message_bus"}
@@ -170,9 +170,22 @@ def _coerce_component_type(raw: str) -> ComponentType:
         return ComponentType.UNKNOWN
 
 
+_YOLO_CLASS_DISPLAY_NAMES_PT = {
+    "actor": "Ator",
+    "gateway": "Gateway",
+    "compute": "Computação",
+    "database": "Banco de Dados",
+    "storage": "Armazenamento",
+    "message_bus": "Barramento de Mensagens",
+}
+
+
 def _yolo_detection_to_component(detection: Detection) -> ArchitectureComponent:
+    display_name = _YOLO_CLASS_DISPLAY_NAMES_PT.get(
+        detection.class_name, detection.class_name.replace("_", " ").title()
+    )
     return ArchitectureComponent(
-        name=detection.class_name.replace("_", " ").title(),
+        name=display_name,
         type=_coerce_component_type(detection.class_name),
         bbox=detection.bbox_xyxy,
         confidence=detection.confidence,
@@ -181,7 +194,7 @@ def _yolo_detection_to_component(detection: Detection) -> ArchitectureComponent:
 
 
 def _dict_to_component(item: dict, source: DetectionSource) -> ArchitectureComponent:
-    name = str(item.get("name") or "Unnamed component").strip() or "Unnamed component"
+    name = str(item.get("name") or "Componente sem nome").strip() or "Componente sem nome"
     return ArchitectureComponent(
         name=name,
         type=_coerce_component_type(item.get("type", "")),

@@ -11,6 +11,7 @@ from __future__ import annotations
 from app.core.prompts import (
     ANALYSIS_PERSPECTIVE_INSTRUCTION,
     COMPONENT_DETECTION_SYSTEM_PROMPT,
+    LANGUAGE_INSTRUCTION,
     SCOPE_GUARDRAIL,
     STRIDE_ANALYSIS_SYSTEM_PROMPT,
     STRIDE_DFD_APPLICABILITY,
@@ -35,6 +36,25 @@ class TestScopeGuardrail:
 
     def test_guardrail_present_in_stride_analysis_prompt(self):
         assert SCOPE_GUARDRAIL in STRIDE_ANALYSIS_SYSTEM_PROMPT
+
+
+class TestLanguageInstruction:
+    def test_instruction_requires_brazilian_portuguese(self):
+        assert "Brazilian Portuguese" in LANGUAGE_INSTRUCTION
+        assert "pt-BR" in LANGUAGE_INSTRUCTION
+
+    def test_instruction_preserves_fixed_english_enum_values(self):
+        for enum_value in ("spoofing", "denial_of_service", "critical", "informational"):
+            assert enum_value in LANGUAGE_INSTRUCTION
+
+    def test_instruction_present_in_component_detection_prompt(self):
+        assert LANGUAGE_INSTRUCTION in COMPONENT_DETECTION_SYSTEM_PROMPT
+
+    def test_instruction_present_in_text_extraction_prompt(self):
+        assert LANGUAGE_INSTRUCTION in TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT
+
+    def test_instruction_present_in_stride_analysis_prompt(self):
+        assert LANGUAGE_INSTRUCTION in STRIDE_ANALYSIS_SYSTEM_PROMPT
 
 
 class TestComponentDetectionPrompt:
