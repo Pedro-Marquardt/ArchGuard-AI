@@ -53,7 +53,7 @@ class SidebarConfig:
     ntfy_enabled: bool
     ntfy_base_url: str
     ntfy_topic: str
-    ntfy_mode: str  # "always" | "critical_high_only"
+    ntfy_mode: str  # "always" | "all" | "critical_high_only"
 
     @property
     def requires_api_key(self) -> bool:
@@ -166,10 +166,15 @@ def render_sidebar() -> SidebarConfig:
         )
         mode_label = st.sidebar.radio(
             "Quando notificar",
-            options=["Sempre (resumo + alertas)", "Apenas Critical/High"],
+            options=["Sempre (resumo + alertas Critical/High)", "Notificar tudo (resumo + todas as ameaças)", "Apenas Critical/High"],
             key="sidebar_ntfy_mode_label",
         )
-        ntfy_mode = "always" if mode_label.startswith("Sempre") else "critical_high_only"
+        if mode_label.startswith("Sempre"):
+            ntfy_mode = "always"
+        elif mode_label.startswith("Notificar tudo"):
+            ntfy_mode = "all"
+        else:
+            ntfy_mode = "critical_high_only"
 
     return SidebarConfig(
         provider_name=provider_name,

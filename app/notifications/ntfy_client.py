@@ -131,22 +131,61 @@ def notify_critical_alert(
     )
 
 
+def notify_all_findings(
+    base_url: str, topic: str | None, report: StrideReport
+) -> requests.Response | None:
+    """Rule 3 ("notificar tudo"): fires an extra alert listing EVERY
+    vulnerability found, regardless of severity (Critical down to
+    Informational) -- unlike `notify_critical_alert`, which only fires for
+    Critical/High findings. Priority scales with the single most severe
+    finding present (urgent for Critical, high for High, default otherwise).
+    No-op (returns None) if there are no vulnerabilities at all, or if
+    `topic` is empty/None."""
+    if not topic:
+        return None
+
+    if not report.vulnerabilities:
+        return None
+
+    most_severe = max(report.vulnerabilities, key=lambda v: severity_weight(v.severity))
+    if most_severe.severity == SeverityLevel.CRITICAL:
+        priority = "urgent"
+    elif most_severe.severity == SeverityLevel.HIGH:
+        priority = "high"
+    else:
+        priority = "default"
+
+    findings = [f"[{v.severity.value.upper()}] {v.title}" for v in report.vulnerabilities]
+    message = "\n".join(findings)
+
+    return _safe_publish(
+        base_url,
+        topic,
+        message=message,
+        title="ArchGuard-AI: Todas as ameaças encontradas",
+        priority=priority,
+        tags=["mag", "memo"],
+    )
+
+
 def notify_report(
     base_url: str,
     topic: str | None,
     report: StrideReport,
     notify_mode: str = "always",
 ) -> list[requests.Response]:
-    """High-level entrypoint wiring both trigger rules together. Meant to be
+    """High-level entrypoint wiring the trigger rules together. Meant to be
     called once per completed pipeline run (from the UI, after
     `stride_engine.run_pipeline` returns).
 
     notify_mode:
         "always"              -- Rule 1 always fires, plus Rule 2 if Critical/High exist (default).
+        "all"                 -- Rule 1 always fires, plus Rule 3: an alert listing EVERY
+                                  vulnerability found regardless of severity (if any exist).
         "critical_high_only"  -- Rule 1 is skipped; only Rule 2 fires (and only if Critical/High exist).
 
-    Returns the list of successful `requests.Response` objects (0, 1 or 2
-    entries) -- failures are already logged and excluded, never raised.
+    Returns the list of successful `requests.Response` objects -- failures
+    are already logged and excluded, never raised.
     """
     responses: list[requests.Response] = []
 
@@ -155,9 +194,14 @@ def notify_report(
         if resp is not None:
             responses.append(resp)
 
-    resp = notify_critical_alert(base_url, topic, report)
-    if resp is not None:
-        responses.append(resp)
+    if notify_mode == "all":
+        resp = notify_all_findings(base_url, topic, report)
+        if resp is not None:
+            responses.append(resp)
+    else:
+        resp = notify_critical_alert(base_url, topic, report)
+        if resp is not None:
+            responses.append(resp)
 
     return responses
 
@@ -166,5 +210,6 @@ __all__ = [
     "publish",
     "notify_analysis_complete",
     "notify_critical_alert",
+    "notify_all_findings",
     "notify_report",
 ]

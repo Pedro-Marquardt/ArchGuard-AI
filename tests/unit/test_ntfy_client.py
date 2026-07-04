@@ -17,6 +17,7 @@ from app.core.schemas import (
     StrideVulnerability,
 )
 from app.notifications.ntfy_client import (
+    notify_all_findings,
     notify_analysis_complete,
     notify_critical_alert,
     notify_report,
@@ -273,6 +274,69 @@ class TestNotifyCriticalAlert:
         assert result is response
 
 
+class TestNotifyAllFindings:
+    def test_skips_when_topic_is_empty(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.LOW)]
+        result = notify_all_findings("https://ntfy.sh", "", _report(vulnerabilities=vulns))
+        assert result is None
+        mock_post.assert_not_called()
+
+    def test_skips_when_no_vulnerabilities(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        result = notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=[]))
+        assert result is None
+        mock_post.assert_not_called()
+
+    def test_fires_even_for_low_only_findings(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.LOW, title="Low finding")]
+        result = notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        assert result is not None
+        mock_post.assert_called_once()
+
+    def test_priority_urgent_when_critical_present(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.LOW), _vulnerability(SeverityLevel.CRITICAL)]
+        notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        _, kwargs = mock_post.call_args
+        assert kwargs["headers"]["Priority"] == "urgent"
+
+    def test_priority_high_when_only_high_present(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.HIGH), _vulnerability(SeverityLevel.LOW)]
+        notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        _, kwargs = mock_post.call_args
+        assert kwargs["headers"]["Priority"] == "high"
+
+    def test_priority_default_when_only_low_or_below_present(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.LOW), _vulnerability(SeverityLevel.INFORMATIONAL)]
+        notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        _, kwargs = mock_post.call_args
+        assert kwargs["headers"]["Priority"] == "default"
+
+    def test_message_lists_every_vulnerability_regardless_of_severity(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [
+            _vulnerability(SeverityLevel.CRITICAL, title="Crit finding"),
+            _vulnerability(SeverityLevel.MEDIUM, title="Medium finding"),
+            _vulnerability(SeverityLevel.INFORMATIONAL, title="Info finding"),
+        ]
+        notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        _, kwargs = mock_post.call_args
+        message = kwargs["data"].decode("utf-8")
+        assert "Crit finding" in message
+        assert "Medium finding" in message
+        assert "Info finding" in message
+
+    def test_returns_none_on_http_failure(self, mocker):
+        _mock_response(mocker, status_code=500)
+        vulns = [_vulnerability(SeverityLevel.LOW)]
+        result = notify_all_findings("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns))
+        assert result is None
+
+
 class TestNotifyReport:
     def test_empty_topic_returns_empty_list(self, mocker):
         mock_post, _ = _mock_response(mocker)
@@ -310,3 +374,19 @@ class TestNotifyReport:
         assert mock_post.call_count == 1
         _, kwargs = mock_post.call_args
         assert kwargs["headers"]["Priority"] == "urgent"
+
+    def test_all_mode_fires_summary_and_all_findings_even_when_only_low_severity(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        vulns = [_vulnerability(SeverityLevel.LOW, title="Low finding")]
+        result = notify_report("https://ntfy.sh", "my-topic", _report(vulnerabilities=vulns), notify_mode="all")
+        assert len(result) == 2
+        assert mock_post.call_count == 2
+        # Second call is the all-findings alert; must include the low-severity finding.
+        _, kwargs = mock_post.call_args_list[1]
+        assert "Low finding" in kwargs["data"].decode("utf-8")
+
+    def test_all_mode_skips_findings_alert_when_no_vulnerabilities(self, mocker):
+        mock_post, _ = _mock_response(mocker)
+        result = notify_report("https://ntfy.sh", "my-topic", _report(vulnerabilities=[]), notify_mode="all")
+        assert len(result) == 1
+        assert mock_post.call_count == 1

@@ -175,8 +175,13 @@ As chaves de API informadas na sidebar **nunca são gravadas em disco, log ou re
 
 Na sidebar, seção "Notificações": habilite o toggle, informe um tópico (ex. `meu-topico-privado-123`) e
 escolha o modo:
-- **Sempre notificar**: um resumo é enviado ao final de toda análise.
-- **Apenas Critical/High**: só dispara o alerta adicional quando há achados de alta severidade.
+- **Sempre (resumo + alertas Critical/High)**: um resumo é enviado ao final de toda análise, mais um
+  alerta adicional apenas quando há achados Critical/High.
+- **Notificar tudo (resumo + todas as ameaças)**: além do resumo, envia um alerta listando **todas** as
+  ameaças encontradas, de qualquer severidade (Critical até Informational) — útil para quem quer
+  visibilidade completa de cada análise, não só dos achados mais graves.
+- **Apenas Critical/High**: pula o resumo e só dispara o alerta adicional quando há achados de alta
+  severidade.
 
 Por padrão usa o serviço público `https://ntfy.sh` (basta instalar o app/inscrever-se no tópico escolhido
 para receber); pode ser trocado por uma instância self-hosted via `NTFY_BASE_URL`.
