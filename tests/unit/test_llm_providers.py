@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import anthropic
 import pytest
 
 from app.llm.base import EmbeddingsNotSupportedError, LLMProvider
@@ -88,6 +89,16 @@ def _fake_anthropic_text_response(text: str):
     return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)])
 
 
+def _anthropic_bad_request_error(message: str):
+    """Build a real anthropic.BadRequestError the way the SDK would raise it,
+    so the provider's error-message-based detection logic is exercised."""
+    import httpx
+
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    response = httpx.Response(status_code=400, request=request, json={"error": {"message": message}})
+    return anthropic.BadRequestError(message, response=response, body={"error": {"message": message}})
+
+
 class TestAnthropicProvider:
     def test_requires_api_key(self):
         with pytest.raises(ValueError):
@@ -124,6 +135,51 @@ class TestAnthropicProvider:
 
         with pytest.raises(EmbeddingsNotSupportedError):
             provider.embeddings(["text"])
+
+    def test_chat_retries_without_temperature_when_model_rejects_it(self, mocker):
+        # Regression test: newer models (e.g. claude-sonnet-5) reject the
+        # `temperature` param with a 400 "`temperature` is deprecated for this
+        # model" error. The provider must transparently retry without it.
+        mock_client_cls = mocker.patch("app.llm.providers.anthropic_provider.anthropic.Anthropic")
+        mock_client = mock_client_cls.return_value
+        mock_client.messages.create.side_effect = [
+            _anthropic_bad_request_error("`temperature` is deprecated for this model"),
+            _fake_anthropic_text_response("recovered without temperature"),
+        ]
+
+        provider = AnthropicProvider(api_key="ak-test", model="claude-sonnet-5")
+        result = provider.chat(system="sys", prompt="hi", temperature=0.2)
+
+        assert result == "recovered without temperature"
+        assert mock_client.messages.create.call_count == 2
+        _, first_kwargs = mock_client.messages.create.call_args_list[0]
+        assert "temperature" in first_kwargs
+        _, second_kwargs = mock_client.messages.create.call_args_list[1]
+        assert "temperature" not in second_kwargs
+
+    def test_vision_retries_without_temperature_when_model_rejects_it(self, mocker):
+        mock_client_cls = mocker.patch("app.llm.providers.anthropic_provider.anthropic.Anthropic")
+        mock_client = mock_client_cls.return_value
+        mock_client.messages.create.side_effect = [
+            _anthropic_bad_request_error("`temperature` is deprecated for this model"),
+            _fake_anthropic_text_response("recovered"),
+        ]
+
+        provider = AnthropicProvider(api_key="ak-test", model="claude-sonnet-5")
+        result = provider.vision(system="sys", prompt="analyze", image_bytes=b"\x89PNG\r\n")
+
+        assert result == "recovered"
+        assert mock_client.messages.create.call_count == 2
+
+    def test_other_bad_request_errors_are_not_swallowed(self, mocker):
+        mock_client_cls = mocker.patch("app.llm.providers.anthropic_provider.anthropic.Anthropic")
+        mock_client = mock_client_cls.return_value
+        mock_client.messages.create.side_effect = _anthropic_bad_request_error("invalid model name")
+
+        provider = AnthropicProvider(api_key="ak-test")
+
+        with pytest.raises(anthropic.BadRequestError):
+            provider.chat(system="sys", prompt="hi")
 
 
 class TestOllamaProvider:

@@ -32,10 +32,40 @@ class AnthropicProvider(LLMProvider):
     def _extract_text(content_blocks) -> str:
         return "".join(block.text for block in content_blocks if getattr(block, "type", None) == "text")
 
+    @staticmethod
+    def _is_temperature_unsupported_error(exc: Exception) -> bool:
+        """Detect the "`temperature` is deprecated for this model" 400 error
+        raised by some newer Claude models (e.g. claude-sonnet-5). Detected by
+        message content rather than model name so it stays correct as new
+        models are released without needing a hardcoded allow/deny list."""
+        message = str(exc).lower()
+        return "temperature" in message and ("deprecated" in message or "not supported" in message)
+
+    def _create_message(self, *, max_tokens: int, temperature: float, system: str, messages: list[dict]):
+        """Call `messages.create`, transparently retrying without `temperature`
+        if the active model rejects that parameter (some newer models only
+        accept their default sampling settings)."""
+        try:
+            return self._client.messages.create(
+                model=self._model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                system=system,
+                messages=messages,
+            )
+        except anthropic.BadRequestError as exc:
+            if not self._is_temperature_unsupported_error(exc):
+                raise
+            return self._client.messages.create(
+                model=self._model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=messages,
+            )
+
     @RETRY
     def chat(self, system: str, prompt: str, temperature: float = 0.2, max_tokens: int = 4096) -> str:
-        response = self._client.messages.create(
-            model=self._model,
+        response = self._create_message(
             max_tokens=max_tokens,
             temperature=temperature,
             system=system,
@@ -46,8 +76,7 @@ class AnthropicProvider(LLMProvider):
     @RETRY
     def vision(self, system: str, prompt: str, image_bytes: bytes, media_type: str = "image/png") -> str:
         b64_image = base64.b64encode(image_bytes).decode("utf-8")
-        response = self._client.messages.create(
-            model=self._model,
+        response = self._create_message(
             max_tokens=DEFAULT_MAX_TOKENS,
             temperature=0.1,
             system=system,

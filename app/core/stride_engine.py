@@ -63,11 +63,12 @@ _LLM_COMPONENT_CONFIDENCE = 0.75
 # while staying within what every supported provider/model accepts.
 _STRIDE_ANALYSIS_MAX_TOKENS = 8192
 
-# The improved-diagram SVG is a much simpler, single-value text response (no
-# nested vulnerability schema), so a smaller budget than the STRIDE analysis
-# call is sufficient while still comfortably fitting a moderately detailed
-# multi-component SVG.
-_IMPROVED_DIAGRAM_MAX_TOKENS = 4096
+# The improved-diagram SVG has no nested JSON vulnerability schema, but real
+# LLM responses (e.g. with <defs>/<style> blocks and per-component labels for
+# hardened multi-component architectures) can still run long -- a prior 4096
+# budget was observed truncating mid-<style> block. Use the same generous
+# budget as the STRIDE analysis call to avoid truncation in practice.
+_IMPROVED_DIAGRAM_MAX_TOKENS = 8192
 
 _GENERIC_FILLER_COUNTERMEASURES = [
     "Aplique o princípio do menor privilégio ao componente afetado.",

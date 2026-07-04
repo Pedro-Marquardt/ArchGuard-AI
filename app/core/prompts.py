@@ -328,7 +328,12 @@ attributes so it renders correctly standalone in a browser.
 - Do not reference any external resource (no external images, fonts, or stylesheets) -- everything \
 must be inline so the file is fully self-contained and lightweight.
 - Keep the total output reasonably compact (prefer simple shapes/paths over elaborate gradients or \
-filters) so the SVG stays lightweight."""
+filters) so the SVG stays lightweight.
+- IMPORTANT -- output budget: minify the markup (no extra indentation/whitespace/newlines between \
+tags, short `class`/`id` names, at most a couple of short `<style>` rules if any) and finish the \
+document completely with a closing `</svg>` tag -- a shorter, complete diagram is always better than \
+a longer one that gets cut off before closing. If the architecture has many components, prioritize \
+finishing the SVG over adding decorative detail."""
 
 
 def build_diagram_improvement_prompt(
