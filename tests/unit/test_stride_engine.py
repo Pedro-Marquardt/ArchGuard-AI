@@ -25,6 +25,7 @@ from app.core.schemas import (
     StrideCategory,
     StrideReport,
 )
+from app.core.pipeline_trace import RagChunkHit, RagMultiQueryResult
 from app.core.stride_engine import (
     StrideEngineError,
     _apply_component_enrichment,
@@ -41,6 +42,7 @@ from app.core.stride_engine import (
     _parse_trust_boundaries,
     _parse_vulnerabilities,
     generate_improved_diagram_svg,
+    generate_improved_mermaid_diagram,
     run_pipeline,
 )
 from app.core.vision_detector import Detection, DetectionResult
@@ -372,7 +374,7 @@ class TestDetectComponents:
         yolo = _make_yolo_mock(yolo_result)
         provider = FakeProvider()
 
-        components, avg_conf, source = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
+        components, avg_conf, source, _meta = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
 
         assert len(components) == 1
         assert components[0].source == DetectionSource.YOLO
@@ -387,7 +389,7 @@ class TestDetectComponents:
         vision_payload = [{"name": "App", "type": "compute", "trust_level": "internal", "connected_to": []}]
         provider = FakeProvider(vision_response=json.dumps(vision_payload))
 
-        components, avg_conf, source = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
+        components, avg_conf, source, _meta = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
 
         assert len(components) == 1
         assert components[0].source == DetectionSource.LLM_VISION
@@ -405,7 +407,7 @@ class TestDetectComponents:
         vision_payload = [{"name": "Extra DB", "type": "database", "trust_level": "restricted", "connected_to": []}]
         provider = FakeProvider(vision_response=json.dumps(vision_payload))
 
-        components, avg_conf, source = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
+        components, avg_conf, source, _meta = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
         sources = {c.source for c in components}
 
         assert DetectionSource.YOLO in sources
@@ -418,7 +420,7 @@ class TestDetectComponents:
         vision_payload = [{"name": "Solo", "type": "actor", "trust_level": "unknown", "connected_to": []}]
         provider = FakeProvider(vision_response=json.dumps(vision_payload))
 
-        components, avg_conf, source = _detect_components(diagram, provider, yolo=None, conf_threshold=0.4)
+        components, avg_conf, source, _meta = _detect_components(diagram, provider, yolo=None, conf_threshold=0.4)
 
         assert source == DetectionSource.LLM_VISION
         assert len(components) == 1
@@ -432,7 +434,7 @@ class TestDetectComponents:
         provider = FakeProvider(chat_response=json.dumps(text_payload))
         yolo = _make_yolo_mock(_make_yolo_result())  # provided but must never be consulted
 
-        components, avg_conf, source = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
+        components, avg_conf, source, _meta = _detect_components(diagram, provider, yolo, conf_threshold=0.4)
 
         assert len(components) == 2
         assert all(c.source == DetectionSource.LLM_VISION for c in components)
@@ -636,7 +638,8 @@ class TestRunPipeline:
         assert all(c.source == DetectionSource.YOLO for c in report.components)
         assert len(report.vulnerabilities) == 1
         assert report.llm_provider_used == "openai"
-        assert provider.vision_calls == []  # detection never fell back to the LLM
+        assert report.detection_fusion is not None
+        # Vision complement may run for missing component types even when YOLO is confident.
 
     def test_llm_vision_fallback_path(self):
         yolo = _make_yolo_mock(_make_yolo_result(detections=[], avg_confidence=0.0, needs_llm_fallback=True))
@@ -648,7 +651,7 @@ class TestRunPipeline:
         assert isinstance(report, StrideReport)
         assert all(c.source == DetectionSource.LLM_VISION for c in report.components)
         assert len(provider.vision_calls) == 1  # component detection used vision
-        assert len(provider.chat_calls) == 1  # STRIDE analysis used chat
+        assert len(provider.chat_calls) == 1  # STRIDE analysis only (agents disabled in tests)
 
     def test_hybrid_path(self):
         yolo_result = _make_yolo_result(
@@ -700,17 +703,37 @@ class TestRunPipeline:
     def test_rag_context_is_queried_and_injected_into_stride_prompt(self):
         provider = make_full_pipeline_provider([{"name": "App", "type": "compute", "connected_to": []}])
         rag = MagicMock()
-        rag.query_texts.return_value = ["Relevant STRIDE knowledge chunk about compute nodes."]
+        chunk_text = "Relevant STRIDE knowledge chunk about compute nodes."
+        hit = RagChunkHit(
+            chunk_id="doc_01_s01",
+            query_label="global",
+            query_index=0,
+            distance=0.2,
+            relevance_score=0.8,
+            source_doc="STRIDE doc",
+            text_preview=chunk_text[:50],
+            text=chunk_text,
+            included_in_prompt=True,
+        )
+        rag.query_multi.return_value = RagMultiQueryResult(
+            all_hits=[hit],
+            prompt_hits=[hit],
+            min_relevance=0.35,
+            max_total=10,
+        )
         embed_fn = MagicMock()
 
         report = run_pipeline(_png_bytes(), "diagram.png", provider, yolo=None, rag=rag, embed_fn=embed_fn, rag_top_k=3)
 
         assert isinstance(report, StrideReport)
-        rag.query_texts.assert_called_once()
-        _args, kwargs = rag.query_texts.call_args
-        assert kwargs.get("k") == 3
-        stride_call = provider.chat_calls[-1]
-        assert "Relevant STRIDE knowledge chunk about compute nodes." in stride_call["prompt"]
+        rag.query_multi.assert_called_once()
+        _args, kwargs = rag.query_multi.call_args
+        assert kwargs.get("k_per_query") == 3
+        stride_calls = [
+            c for c in provider.chat_calls if "senior application security engineer" in c["system"]
+        ]
+        assert len(stride_calls) == 1
+        assert chunk_text in stride_calls[0]["prompt"]
 
     def test_rag_none_skips_query_without_error(self):
         provider = make_full_pipeline_provider([{"name": "App", "type": "compute", "connected_to": []}])
@@ -720,7 +743,7 @@ class TestRunPipeline:
     def test_rag_failure_does_not_abort_pipeline(self):
         provider = make_full_pipeline_provider([{"name": "App", "type": "compute", "connected_to": []}])
         rag = MagicMock()
-        rag.query_texts.side_effect = RuntimeError("chromadb is down")
+        rag.query_multi.side_effect = RuntimeError("chromadb is down")
         embed_fn = MagicMock()
 
         report = run_pipeline(_png_bytes(), "diagram.png", provider, yolo=None, rag=rag, embed_fn=embed_fn)
@@ -778,6 +801,23 @@ class TestRunPipeline:
         # detect() must have been called with the pipeline's explicit override, not yolo.conf_threshold
         _args, kwargs = yolo.detect.call_args
         assert kwargs.get("conf_threshold") == 0.4
+
+
+# ---------------------------------------------------------------------------
+# generate_improved_mermaid_diagram
+# ---------------------------------------------------------------------------
+class TestGenerateImprovedMermaidDiagram:
+    def test_delegates_to_hardened_generator(self):
+        report = StrideReport(
+            overall_risk_score=3.0,
+            executive_summary="e",
+            components=[
+                ArchitectureComponent(id="gw-1", name="API", type=ComponentType.GATEWAY),
+            ],
+        )
+        result = generate_improved_mermaid_diagram(report)
+        assert result.startswith("graph LR")
+        assert 'n_gw_1{{"API"}}' in result
 
 
 # ---------------------------------------------------------------------------

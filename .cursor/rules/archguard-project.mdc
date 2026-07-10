@@ -1,0 +1,28 @@
+---
+description: Contexto e restrições globais do ArchGuard-AI
+alwaysApply: true
+---
+
+# ArchGuard-AI — Projeto
+
+Threat modeling STRIDE via IA para **diagramas de arquitetura** (não código-fonte).
+
+## Arquitetura em camadas
+
+- `app/core/` — pipeline puro (`stride_engine`, schemas, vision, RAG, prompts)
+- `app/ui/` — Streamlit + side-effects (ntfy, downloads)
+- `app/llm/providers/` — único lugar com SDKs OpenAI/Anthropic/etc.
+- `app/exporters/` — PDF/JSON/Markdown a partir de `StrideReport`
+
+## Restrições
+
+1. Contratos em `app/core/schemas.py` (Pydantic) — sem dicts soltos entre módulos.
+2. `stride_engine.run_pipeline()` não chama ntfy nem exportadores.
+3. Modelo YOLO em `models/archguard-v1.onnx` — não retreinar.
+4. 6 classes: actor, gateway, compute, database, storage, message_bus.
+5. Contramedidas cloud-agnósticas (equivalentes AWS/Azure quando couber).
+6. Antes de mudanças grandes: consultar `build_state.json` e `docs/workflow.md`.
+
+## Skill do projeto
+
+Para implementação detalhada, ler `.cursor/skills/archguard-development/SKILL.md`.

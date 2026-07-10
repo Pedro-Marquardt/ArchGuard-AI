@@ -24,9 +24,22 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from ..config import agents_enabled, rag_chunks_per_type, rag_max_chunks, rag_min_relevance
 from ..llm.base import LLMProvider
 from .image_loader import LoadedDiagram, load_diagram
-from .mermaid_generator import generate_mermaid_dfd
+from .agents.criticality_agent import run_criticality_agent
+from .agents.hardened_diagram_agent import run_hardened_diagram_agent
+from .agents.rag_query_agent import run_rag_query_agent
+from .agents.stride_analysis_agent import run_stride_analysis_agent
+from .detection_fusion import DetectionFusionError, run_detection_fusion
+from .mermaid_generator import (
+    generate_hardened_mermaid_dfd,
+    generate_mermaid_dfd,
+    is_valid_mermaid_dfd,
+    normalize_mermaid_source,
+)
+from .risk_rubric import build_risk_assessment
+from .pipeline_trace import PipelineTrace, log_pipeline_event
 from .prompts import (
     COMPONENT_DETECTION_SYSTEM_PROMPT,
     DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
@@ -34,7 +47,7 @@ from .prompts import (
     TEXT_COMPONENT_EXTRACTION_SYSTEM_PROMPT,
     build_component_detection_prompt,
     build_diagram_improvement_prompt,
-    build_rag_query,
+    build_rag_queries,
     build_stride_analysis_prompt,
     build_text_component_extraction_prompt,
 )
@@ -42,6 +55,7 @@ from .rag_store import EmbedFn, RagStore
 from .schemas import (
     ArchitectureComponent,
     ComponentType,
+    DetectionFusionMeta,
     DetectionSource,
     SeverityLevel,
     StrideCategory,
@@ -285,21 +299,42 @@ def _detect_components(
     provider: LLMProvider,
     yolo: Optional[YoloDetector],
     conf_threshold: float,
-) -> tuple[list[ArchitectureComponent], float, DetectionSource]:
-    """Returns (components, detection_confidence_avg, overall_detection_source)."""
+) -> tuple[list[ArchitectureComponent], float, DetectionSource, dict[str, Any]]:
+    """Returns (components, detection_confidence_avg, overall_detection_source, trace_payload)."""
     yolo_components: list[ArchitectureComponent] = []
     yolo_avg_conf = 0.0
     yolo_ran = False
+    yolo_detections_log: list[dict[str, Any]] = []
+    needs_fallback: Optional[bool] = None
+    llm_component_count = 0
 
     if yolo is not None and diagram.has_image:
         result = yolo.detect(diagram.to_numpy_bgr(), conf_threshold=conf_threshold)
         yolo_ran = True
         yolo_avg_conf = result.avg_confidence
+        needs_fallback = result.needs_llm_fallback
+        yolo_detections_log = [
+            {
+                "class": d.class_name,
+                "confidence": round(float(d.confidence), 4),
+                "bbox": list(d.bbox_xyxy),
+            }
+            for d in result.detections
+        ]
         yolo_components = [_yolo_detection_to_component(d) for d in result.detections]
 
         if not result.needs_llm_fallback:
             logger.info(f"YOLO detection confident ({yolo_avg_conf:.2f} >= {conf_threshold}); no LLM fallback needed.")
-            return yolo_components, yolo_avg_conf, DetectionSource.YOLO
+            meta = {
+                "source": DetectionSource.YOLO.value,
+                "yolo_detections": yolo_detections_log,
+                "yolo_avg_conf": round(yolo_avg_conf, 4),
+                "threshold": conf_threshold,
+                "needs_fallback": needs_fallback,
+                "llm_component_count": 0,
+                "component_count": len(yolo_components),
+            }
+            return yolo_components, yolo_avg_conf, DetectionSource.YOLO, meta
 
         logger.info(
             f"YOLO confidence {yolo_avg_conf:.2f} below threshold {conf_threshold} "
@@ -309,19 +344,59 @@ def _detect_components(
         logger.info("YOLO unavailable or diagram has no raster image; using LLM component detection directly.")
 
     llm_components = _llm_detect_components(diagram, provider)
+    llm_component_count = len(llm_components)
 
     if yolo_ran and yolo_components:
-        # YOLO found *something* but below threshold: tag the LLM-sourced
-        # additions as HYBRID (per PROMPT_MASTER_ARCHGUARD.md Fase 5.1 step 3).
         for comp in llm_components:
             comp.source = DetectionSource.HYBRID
         merged = yolo_components + llm_components
         combined_conf = (yolo_avg_conf + _LLM_COMPONENT_CONFIDENCE) / 2 if llm_components else yolo_avg_conf
-        return merged, combined_conf, DetectionSource.HYBRID
+        meta = {
+            "source": DetectionSource.HYBRID.value,
+            "yolo_detections": yolo_detections_log,
+            "yolo_avg_conf": round(yolo_avg_conf, 4),
+            "threshold": conf_threshold,
+            "needs_fallback": needs_fallback,
+            "llm_component_count": llm_component_count,
+            "component_count": len(merged),
+        }
+        return merged, combined_conf, DetectionSource.HYBRID, meta
 
-    # YOLO found nothing at all (or didn't run): pure LLM_VISION path.
     avg_conf = _LLM_COMPONENT_CONFIDENCE if llm_components else 0.0
-    return llm_components, avg_conf, DetectionSource.LLM_VISION
+    meta = {
+        "source": DetectionSource.LLM_VISION.value,
+        "yolo_detections": yolo_detections_log,
+        "yolo_avg_conf": round(yolo_avg_conf, 4),
+        "threshold": conf_threshold,
+        "needs_fallback": needs_fallback,
+        "llm_component_count": llm_component_count,
+        "component_count": len(llm_components),
+    }
+    return llm_components, avg_conf, DetectionSource.LLM_VISION, meta
+
+
+def _merge_data_flows_into_components(
+    components: list[ArchitectureComponent],
+    flows: Optional[list[dict]],
+) -> None:
+    """Populate connected_to from STRIDE data_flows when YOLO left topology empty."""
+    if not flows:
+        return
+    lookup: dict[str, ArchitectureComponent] = {}
+    for comp in components:
+        lookup[comp.id] = comp
+        lookup.setdefault(comp.name, comp)
+    for flow in flows:
+        if not isinstance(flow, dict):
+            continue
+        source_ref = flow.get("from_id") or flow.get("from") or flow.get("source") or ""
+        target_ref = flow.get("to_id") or flow.get("to") or flow.get("target") or ""
+        source = lookup.get(str(source_ref))
+        target = lookup.get(str(target_ref))
+        if source is None or target is None or source.id == target.id:
+            continue
+        if target.id not in source.connected_to:
+            source.connected_to.append(target.id)
 
 
 # ---------------------------------------------------------------------------
@@ -331,18 +406,98 @@ def _query_rag_context(
     components: list[ArchitectureComponent],
     rag: Optional[RagStore],
     embed_fn: Optional[EmbedFn],
-    k: int,
-) -> list[str]:
+    k_per_query: int,
+    analysis_id: str,
+    provider: Optional[LLMProvider] = None,
+    diagram_hint: str = "",
+) -> tuple[list[str], dict[str, Any]]:
+    empty_meta: dict[str, Any] = {
+        "queries": [],
+        "chunks": [],
+        "k_per_query": k_per_query,
+        "max_total": rag_max_chunks(),
+        "min_relevance": rag_min_relevance(),
+        "total_chunks_after_dedupe": 0,
+        "chunks_filtered_out": 0,
+        "chunks_in_prompt": 0,
+        "avg_relevance": 0.0,
+        "embedding_provider": "none",
+    }
     if rag is None or embed_fn is None:
         logger.warning("No RAG store/embed_fn configured; proceeding without knowledge-base context.")
-        return []
+        return [], empty_meta
 
-    query = build_rag_query([c.model_dump() for c in components])
+    rationale = ""
+    if provider is not None and agents_enabled():
+        queries, rationale = run_rag_query_agent(provider, components, diagram_hint=diagram_hint)
+    else:
+        queries = build_rag_queries([c.model_dump() for c in components])
+    query_dicts = [q.to_dict() for q in queries]
+    comp_types = sorted({c.type.value for c in components})
+    queried_types = sorted({q.label.split(":", 1)[1] for q in queries if q.label.startswith("per_type:")})
+    log_pipeline_event(
+        "rag_queries_built",
+        analysis_id,
+        queries=query_dicts,
+        rationale=rationale,
+        component_types=comp_types,
+        queried_types=queried_types,
+        type_coverage_ok=set(comp_types) <= set(queried_types) or not comp_types,
+    )
+
+    min_rel = rag_min_relevance()
+    max_total = rag_max_chunks()
+    index_meta = rag.get_index_metadata()
+
     try:
-        return rag.query_texts(query, embed_fn, k=k)
+        rag_result = rag.query_multi(
+            queries,
+            embed_fn,
+            k_per_query=k_per_query,
+            max_total=max_total,
+            min_relevance=min_rel,
+            per_type_quota=rag_chunks_per_type(),
+        )
     except Exception as exc:  # noqa: BLE001 - RAG being unavailable must not break the pipeline
         logger.warning(f"RAG query failed ({exc!r}); proceeding without knowledge-base context.")
-        return []
+        return [], empty_meta
+
+    all_chunk_dicts = [h.to_dict() for h in rag_result.all_hits]
+    log_pipeline_event(
+        "rag_chunks_retrieved",
+        analysis_id,
+        chunks=all_chunk_dicts,
+        total_chunks_after_dedupe=len(rag_result.all_hits),
+        k_per_query=k_per_query,
+    )
+
+    prompt_hits = rag_result.prompt_hits
+    prompt_chunk_dicts = [h.to_dict() for h in prompt_hits]
+    log_pipeline_event(
+        "rag_context_injected",
+        analysis_id,
+        chunks=prompt_chunk_dicts,
+        chunks_in_prompt=len(prompt_hits),
+        chunks_filtered_out=rag_result.chunks_filtered_out,
+        avg_relevance=round(rag_result.avg_relevance, 4),
+    )
+
+    meta = {
+        "queries": query_dicts,
+        "chunks": all_chunk_dicts,
+        "k_per_query": k_per_query,
+        "max_total": max_total,
+        "min_relevance": min_rel,
+        "total_chunks_after_dedupe": len(rag_result.all_hits),
+        "chunks_filtered_out": rag_result.chunks_filtered_out,
+        "chunks_in_prompt": len(prompt_hits),
+        "avg_relevance": round(rag_result.avg_relevance, 4),
+        "embedding_provider": index_meta.get("embedding_provider") or "unknown",
+        "component_types": comp_types,
+        "queried_types": queried_types,
+        "rag_coherent": bool(prompt_hits) and rag_result.avg_relevance >= min_rel,
+    }
+    return [h.formatted_for_prompt() for h in prompt_hits], meta
 
 
 # ---------------------------------------------------------------------------
@@ -522,13 +677,56 @@ def run_pipeline(
     if threshold is None:
         threshold = yolo.conf_threshold if yolo is not None else DEFAULT_CONFIDENCE_THRESHOLD
 
-    diagram = load_diagram(file_bytes, filename)
+    trace = PipelineTrace.new(filename=filename)
 
-    components, detection_confidence_avg, _detection_source = _detect_components(diagram, provider, yolo, threshold)
+    with trace.phase("image_load") as image_phase:
+        diagram = load_diagram(file_bytes, filename)
+        shape = None
+        if diagram.has_image and diagram.image is not None:
+            shape = [diagram.image.height, diagram.image.width, len(diagram.image.getbands())]
+        image_phase.payload = {
+            "source_format": diagram.source_format,
+            "has_image": diagram.has_image,
+            "shape": shape,
+            "warnings": diagram.warnings,
+        }
 
-    rag_context = _query_rag_context(components, rag, embed_fn, rag_top_k)
+    fusion_meta: Optional[DetectionFusionMeta] = None
+    with trace.phase("detection_fusion") as detection_phase:
+        try:
+            components, detection_confidence_avg, detection_source, fusion_meta, detection_meta = (
+                run_detection_fusion(diagram, provider, yolo, threshold)
+            )
+        except DetectionFusionError as exc:
+            raise StrideEngineError(str(exc)) from exc
+        detection_phase.payload = detection_meta
 
-    analysis = _run_stride_analysis(components, rag_context, provider, diagram_hint=filename)
+    rag_context, rag_meta = _query_rag_context(
+        components,
+        rag,
+        embed_fn,
+        rag_top_k,
+        trace.analysis_id,
+        provider=provider,
+        diagram_hint=filename,
+    )
+    with trace.phase("rag") as rag_phase:
+        rag_phase.payload = rag_meta
+
+    with trace.phase("stride_llm") as stride_phase:
+        analysis = run_stride_analysis_agent(
+            provider,
+            components,
+            rag_context,
+            diagram_hint=filename,
+            max_tokens=_STRIDE_ANALYSIS_MAX_TOKENS,
+        )
+        stride_phase.payload = {
+            "provider": provider.name,
+            "components_in": len(components),
+            "rag_chunks_in": len(rag_context),
+            "max_tokens": _STRIDE_ANALYSIS_MAX_TOKENS,
+        }
 
     _apply_component_enrichment(components, analysis.get("component_enrichment", []))
 
@@ -536,8 +734,11 @@ def run_pipeline(
     trust_boundaries = _parse_trust_boundaries(analysis.get("trust_boundaries", []), valid_ids)
     vulnerabilities = _parse_vulnerabilities(analysis.get("vulnerabilities", []), components)
 
+    data_flows = [f for f in (analysis.get("data_flows") or []) if isinstance(f, dict)]
+    _merge_data_flows_into_components(components, data_flows)
+
     mermaid_diagram = generate_mermaid_dfd(
-        components, trust_boundaries=trust_boundaries, flows=analysis.get("data_flows")
+        components, trust_boundaries=trust_boundaries, flows=data_flows or None
     )
 
     diagram_summary = str(analysis.get("diagram_summary") or "").strip()
@@ -546,24 +747,149 @@ def run_pipeline(
             f"\n\n{diagram_summary}" if diagram_summary else ""
         )
 
-    return StrideReport(
+    stride_llm_score = _clamp_float(analysis.get("overall_risk_score"), 0.0, 10.0, default=0.0)
+
+    from .risk_rubric import (
+        compute_detection_quality,
+        compute_exposure,
+        compute_rag_quality,
+        compute_stride_coverage,
+        compute_vuln_severity,
+    )
+
+    stride_matrix_preview = {cat.value: 0 for cat in StrideCategory}
+    for v in vulnerabilities:
+        stride_matrix_preview[StrideCategory(v.category).value] += 1
+
+    sub_scores = {
+        "detection_quality": compute_detection_quality(components, fusion_meta),
+        "rag_quality": compute_rag_quality(rag_meta, components),
+        "vuln_severity": compute_vuln_severity(vulnerabilities),
+        "stride_coverage": compute_stride_coverage(
+            vulnerabilities, stride_matrix_preview, components
+        ),
+        "exposure": compute_exposure(components, data_flows, len(trust_boundaries)),
+    }
+
+    crit_out = run_criticality_agent(
+        provider,
+        components=components,
+        vulns=vulnerabilities,
+        sub_scores=sub_scores,
+        stride_llm_score=stride_llm_score,
+        fusion=fusion_meta,
+        rag_meta=rag_meta,
+        diagram_hint=filename,
+    )
+
+    critical_findings = crit_out.critical_findings_refined or [
+        str(x) for x in (analysis.get("critical_findings") or []) if x
+    ]
+    priority_actions = crit_out.priority_actions_refined or [
+        str(x) for x in (analysis.get("priority_actions") or []) if x
+    ]
+
+    risk_assessment = build_risk_assessment(
+        components=components,
+        vulns=vulnerabilities,
+        stride_matrix=stride_matrix_preview,
+        stride_llm_score=stride_llm_score,
+        fusion=fusion_meta,
+        rag_meta=rag_meta,
+        data_flows=data_flows,
+        trust_boundary_count=len(trust_boundaries),
+        qualitative_adjustment=crit_out.qualitative_adjustment,
+        rubric_explanation=crit_out.rubric_explanation,
+        confidence_in_analysis=crit_out.confidence_in_analysis,
+        critical_findings=critical_findings,
+        priority_actions=priority_actions,
+        analysis_warnings=crit_out.analysis_warnings,
+    )
+
+    report = StrideReport(
+        analysis_id=trace.analysis_id,
         diagram_summary=diagram_summary,
         components=components,
         trust_boundaries=trust_boundaries,
         vulnerabilities=vulnerabilities,
-        overall_risk_score=_clamp_float(analysis.get("overall_risk_score"), 0.0, 10.0, default=0.0),
+        overall_risk_score=risk_assessment.overall_risk_score,
         executive_summary=str(analysis.get("executive_summary") or ""),
-        critical_findings=[str(x) for x in (analysis.get("critical_findings") or []) if x],
-        priority_actions=[str(x) for x in (analysis.get("priority_actions") or []) if x],
+        critical_findings=critical_findings,
+        priority_actions=priority_actions,
         mermaid_diagram=mermaid_diagram,
+        data_flows=data_flows,
         detection_confidence_avg=_clamp_float(detection_confidence_avg, 0.0, 1.0, default=0.0),
         llm_provider_used=provider.name,
+        detection_fusion=fusion_meta,
+        risk_assessment=risk_assessment,
     )
+
+    log_pipeline_event(
+        "risk_assessment_complete",
+        trace.analysis_id,
+        sub_scores=sub_scores,
+        risk_base_0_10=risk_assessment.risk_base_0_10,
+        stride_llm_score=stride_llm_score,
+        qualitative_adjustment=crit_out.qualitative_adjustment,
+        overall_risk_score=risk_assessment.overall_risk_score,
+        confidence_in_analysis=crit_out.confidence_in_analysis,
+        blend_mode=risk_assessment.blend_mode,
+    )
+
+    with trace.phase("criticality") as crit_phase:
+        crit_phase.payload = {
+            "sub_scores": sub_scores,
+            "overall_risk_score": risk_assessment.overall_risk_score,
+            "stride_llm_score": stride_llm_score,
+            "confidence_in_analysis": crit_out.confidence_in_analysis,
+        }
+
+    vuln_by_severity: dict[str, int] = {}
+    for vuln in report.vulnerabilities:
+        key = SeverityLevel(vuln.severity).value
+        vuln_by_severity[key] = vuln_by_severity.get(key, 0) + 1
+
+    with trace.phase("report") as report_phase:
+        report_phase.payload = {
+            "vuln_count_by_severity": vuln_by_severity,
+            "stride_matrix": report.stride_matrix,
+            "overall_risk_score": report.overall_risk_score,
+            "risk_band": report.risk_band,
+            "critical_findings_count": len(report.critical_findings),
+            "detection_confidence_avg": report.detection_confidence_avg,
+            "detection_source": detection_source.value,
+            "fusion": fusion_meta.model_dump() if fusion_meta else None,
+            "risk_assessment": report.risk_assessment.model_dump() if report.risk_assessment else None,
+        }
+
+    log_pipeline_event("pipeline_complete", trace.analysis_id, trace=trace.to_dict())
+    return report
 
 
 # ---------------------------------------------------------------------------
 # Optional, on-demand improved-diagram generation (user-requested in the UI).
 # ---------------------------------------------------------------------------
+def generate_improved_mermaid_diagram(
+    report: StrideReport,
+    provider: Optional[LLMProvider] = None,
+) -> str:
+    """Build a hardened Mermaid DFD (deterministic core; optional agent enrichment)."""
+    from .mermaid_generator import is_valid_mermaid_dfd, normalize_mermaid_source
+
+    deterministic = normalize_mermaid_source(generate_hardened_mermaid_dfd(report))
+    if provider is None or not agents_enabled():
+        return deterministic
+    try:
+        spec = run_hardened_diagram_agent(report, provider)
+        candidate = normalize_mermaid_source(spec.mermaid)
+        if is_valid_mermaid_dfd(candidate):
+            return candidate
+        logger.warning("HardenedDiagramAgent returned invalid Mermaid; using deterministic diagram.")
+    except Exception as exc:
+        logger.warning(f"HardenedDiagramAgent failed ({exc!r}); using deterministic diagram.")
+    return deterministic
+
+
 def generate_improved_diagram_svg(report: StrideReport, provider: LLMProvider) -> str:
     """Ask the LLM to produce a hardened/improved SVG version of the already
     analyzed architecture, for a visual before/after comparison in the UI.
@@ -604,4 +930,4 @@ def generate_improved_diagram_svg(report: StrideReport, provider: LLMProvider) -
         raise StrideEngineError(f"LLM did not return a usable improved-diagram SVG: {exc}") from exc
 
 
-__all__ = ["StrideEngineError", "run_pipeline", "generate_improved_diagram_svg"]
+__all__ = ["StrideEngineError", "run_pipeline", "generate_improved_mermaid_diagram", "generate_improved_diagram_svg"]

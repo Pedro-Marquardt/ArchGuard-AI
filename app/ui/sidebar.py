@@ -1,126 +1,157 @@
-"""Sidebar: LLM provider selection, API keys, YOLO threshold, ntfy config.
-
-Per PROMPT_MASTER_ARCHGUARD.md Tarefa 8.2. API keys are read into
-`st.session_state` only (via the widgets' own state) and are never written to
-disk, logs, or `build_state.json` -- they live purely in the browser session's
-server-side memory for the lifetime of that Streamlit session.
-"""
+"""Sidebar: LLM provider, YOLO, ntfy; embedding configured on Base RAG page."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 import streamlit as st
 
 from ..llm.factory import SUPPORTED_PROVIDERS
-
-_PROVIDER_LABELS = {
-    "openai": "ChatGPT (OpenAI)",
-    "anthropic": "Claude (Anthropic)",
-    "ollama": "Ollama (local)",
-    "huggingface": "HuggingFace",
-}
-_LABEL_TO_PROVIDER = {v: k for k, v in _PROVIDER_LABELS.items()}
-
-# Claude models the user may choose between in the sidebar. Kept separate from
-# AnthropicProvider.DEFAULT_CHAT_MODEL so the UI's supported list can evolve
-# without touching the provider implementation.
-ANTHROPIC_MODEL_CHOICES = (
-    "claude-haiku-4-5-20251001",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
+from ..llm.model_catalog import EMBEDDING_PROVIDER_LABELS, LLM_PROVIDER_LABELS
+from .dialog_utils import dismiss_llm_dialog
+from .embedding_dialog import EmbeddingMode, read_embedding_config
+from .llm_provider_dialog import (
+    ensure_llm_model_default,
+    read_llm_config,
+    request_llm_dialog,
 )
-_DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5"
+from .provider_config_common import (
+    LOCAL_PROVIDERS,
+    SecretSource,
+    render_credential_status,
+    resolve_cloud_credential,
+    sync_embedding_provider_label_from_vault,
+    sync_llm_provider_label_from_vault,
+)
+from .rag_status import get_rag_status_summary, is_rag_ready_for_analysis
+
+_LLM_LABEL_TO_PROVIDER = {v: k for k, v in LLM_PROVIDER_LABELS.items()}
+_EMB_LABEL_TO_PROVIDER = {v: k for k, v in EMBEDDING_PROVIDER_LABELS.items()}
+
+_PROVIDER_ENV_KEYS = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "bedrock": "AWS_BEARER_TOKEN_BEDROCK",
+    "ollama": "OLLAMA_BASE_URL",
+    "lmstudio": "LMSTUDIO_BASE_URL",
+}
 
 
 @dataclass
 class SidebarConfig:
-    """Snapshot of everything configured in the sidebar for the current run."""
+    """Snapshot of sidebar + dialog configuration for the current run."""
 
     provider_name: str
     api_key: Optional[str]
-    ollama_base_url: str
-    anthropic_model: str
+    base_url: str
+    secret_source: SecretSource
+    secret_ref: Optional[str]
+    aws_region: str
+    llm_chat_model: str
+    llm_vision_model: str
+
+    embedding_mode: EmbeddingMode
+    embedding_provider_name: str
+    embedding_model: str
+    embedding_base_url: str
+    embedding_secret_source: SecretSource
+    embedding_secret_ref: Optional[str]
+    embedding_api_key: Optional[str]
 
     yolo_confidence_threshold: float
-
-    rag_enabled: bool
-    chroma_host: str
-    chroma_port: int
-    chroma_token: Optional[str]
 
     ntfy_enabled: bool
     ntfy_base_url: str
     ntfy_topic: str
-    ntfy_mode: str  # "always" | "all" | "critical_high_only"
+    ntfy_mode: str
 
     @property
-    def requires_api_key(self) -> bool:
-        return self.provider_name != "ollama"
+    def env_var_for_provider(self) -> Optional[str]:
+        return _PROVIDER_ENV_KEYS.get(self.provider_name)
+
+    @property
+    def embedding_env_var(self) -> Optional[str]:
+        if self.embedding_provider_name == "local":
+            return None
+        return _PROVIDER_ENV_KEYS.get(self.embedding_provider_name)
 
     @property
     def is_ready(self) -> bool:
-        """Whether enough sidebar config is present to attempt a run."""
-        if self.requires_api_key and not self.api_key:
-            return False
-        return True
+        """LLM provider configured (embedding/RAG gate is separate)."""
+        if self.provider_name in LOCAL_PROVIDERS:
+            return bool(self.base_url.strip())
+        resolved = resolve_cloud_credential(
+            self.provider_name,
+            manual_key=self.api_key,
+            kind="llm",
+        )
+        return resolved.configured
+
+    def rag_ready(self) -> tuple[bool, str]:
+        return is_rag_ready_for_analysis(self)
+
+
+def _current_embedding_provider() -> str:
+    label = st.session_state.get(
+        "rag_embedding_provider_label",
+        EMBEDDING_PROVIDER_LABELS["local"],
+    )
+    return _EMB_LABEL_TO_PROVIDER.get(label, "local")
+
+
+def _render_conn_status_sidebar(kind: str, provider: str) -> None:
+    status = st.session_state.get(f"conn_status_{kind}_{provider}")
+    if not isinstance(status, dict):
+        return
+    source = st.session_state.get(f"credential_source_{kind}_{provider}", "")
+    source_suffix = f" ({source})" if source else ""
+    if status.get("ok"):
+        st.sidebar.caption(f"Teste de conexão: OK{source_suffix}")
+    else:
+        st.sidebar.caption("Teste de conexão: falhou — abra Configurar e teste de novo")
+
+
+def _on_llm_provider_changed() -> None:
+    dismiss_llm_dialog()
 
 
 def render_sidebar() -> SidebarConfig:
-    """Render every sidebar widget and return the resulting configuration.
+    """Render sidebar widgets and return configuration from dialog session state."""
+    sync_llm_provider_label_from_vault()
+    sync_embedding_provider_label_from_vault()
 
-    Safe to call on every Streamlit rerun (idempotent) -- widget values are
-    preserved across reruns by Streamlit's own session_state binding via the
-    `key=` arguments below.
-    """
     st.sidebar.title("⚙️ Configuração")
+    st.sidebar.caption(f"Ambiente: **{os.getenv('APP_ENV', 'local')}**")
 
-    # --- LLM Provider -------------------------------------------------
-    st.sidebar.subheader("🤖 Provedor de IA")
-    labels = [_PROVIDER_LABELS[name] for name in SUPPORTED_PROVIDERS]
-    selected_label = st.sidebar.selectbox("Provedor LLM", labels, key="sidebar_provider_label")
-    provider_name = _LABEL_TO_PROVIDER[selected_label]
+    st.sidebar.subheader("🤖 Provedor LLM (STRIDE / visão)")
+    llm_labels = [LLM_PROVIDER_LABELS[name] for name in SUPPORTED_PROVIDERS]
+    llm_label = st.sidebar.selectbox(
+        "Provedor LLM",
+        llm_labels,
+        key="sidebar_llm_provider_label",
+        on_change=_on_llm_provider_changed,
+    )
+    llm_provider = _LLM_LABEL_TO_PROVIDER[llm_label]
+    ensure_llm_model_default(llm_provider)
 
-    api_key: Optional[str] = None
-    ollama_base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-    anthropic_model = _DEFAULT_ANTHROPIC_MODEL
+    if st.sidebar.button("Configurar LLM", key="open_llm_dialog"):
+        request_llm_dialog(llm_provider)
 
-    if provider_name == "ollama":
-        ollama_base_url = st.sidebar.text_input(
-            "Ollama Base URL",
-            value=ollama_base_url,
-            key="sidebar_ollama_base_url",
-            help="Endpoint local do Ollama. Vision só funciona se o modelo local suportar (ex.: llava).",
-        )
+    llm_cfg = read_llm_config(llm_provider)
+    st.sidebar.caption(f"Modelo: `{llm_cfg['llm_chat_model']}`")
+    render_credential_status(kind="llm", provider=llm_provider, sidebar=True)
+    _render_conn_status_sidebar("llm", llm_provider)
+
+    emb_provider = _current_embedding_provider()
+    emb_cfg = read_embedding_config(emb_provider)
+
+    rag_status = get_rag_status_summary(emb_provider, emb_cfg["embedding_model"])
+    if rag_status["matches_config"] and rag_status["chunk_count"] > 0:
+        st.sidebar.caption(f"RAG pronto — {rag_status['chunk_count']} chunk(s)")
     else:
-        env_var_name = f"{provider_name.upper()}_API_KEY"
-        api_key = st.sidebar.text_input(
-            f"{_PROVIDER_LABELS[provider_name]} API Key",
-            value="",
-            type="password",
-            key=f"sidebar_api_key_{provider_name}",
-            help=(
-                "Armazenada apenas nesta sessão do navegador (st.session_state) -- "
-                "nunca é gravada em disco, log ou repositório."
-            ),
-        )
-        if not api_key:
-            st.sidebar.caption(
-                f"⚠️ Nenhuma chave informada. Defina `{env_var_name}` no `.env` para uso local, "
-                "ou informe a chave acima."
-            )
+        st.sidebar.caption("RAG: configure em **Base RAG**")
 
-        if provider_name == "anthropic":
-            anthropic_model = st.sidebar.selectbox(
-                "Modelo Claude",
-                options=list(ANTHROPIC_MODEL_CHOICES),
-                index=ANTHROPIC_MODEL_CHOICES.index(_DEFAULT_ANTHROPIC_MODEL),
-                key="sidebar_anthropic_model",
-                help="Modelo Claude usado para chat/visão nesta análise.",
-            )
-
-    # --- YOLO -----------------------------------------------------------
     st.sidebar.subheader("👁️ Detecção Visual (YOLO)")
     default_threshold = float(os.environ.get("YOLO_CONFIDENCE_THRESHOLD", "0.40"))
     yolo_confidence_threshold = st.sidebar.slider(
@@ -130,27 +161,8 @@ def render_sidebar() -> SidebarConfig:
         value=default_threshold,
         step=0.05,
         key="sidebar_yolo_threshold",
-        help="Abaixo deste limiar (ou se nada for detectado), o pipeline recorre à visão do LLM.",
     )
 
-    # --- RAG / Knowledge base --------------------------------------------
-    st.sidebar.subheader("📚 Base de Conhecimento (RAG)")
-    rag_enabled = st.sidebar.toggle(
-        "Habilitar contexto RAG (ChromaDB)",
-        value=True,
-        key="sidebar_rag_enabled",
-        help="Se desabilitado ou o ChromaDB estiver indisponível, a análise segue sem contexto STRIDE adicional.",
-    )
-    chroma_host = os.environ.get("CHROMA_HOST", "localhost")
-    chroma_port = int(os.environ.get("CHROMA_PORT", "8000"))
-    chroma_token = os.environ.get("CHROMA_TOKEN") or None
-    if rag_enabled:
-        chroma_host = st.sidebar.text_input("ChromaDB Host", value=chroma_host, key="sidebar_chroma_host")
-        chroma_port = st.sidebar.number_input(
-            "ChromaDB Port", value=chroma_port, min_value=1, max_value=65535, key="sidebar_chroma_port"
-        )
-
-    # --- Notifications ----------------------------------------------------
     st.sidebar.subheader("🔔 Notificações (ntfy.sh)")
     ntfy_enabled = st.sidebar.toggle("Habilitar notificações", value=False, key="sidebar_ntfy_enabled")
     ntfy_base_url = os.environ.get("NTFY_BASE_URL", "https://ntfy.sh")
@@ -158,15 +170,14 @@ def render_sidebar() -> SidebarConfig:
     ntfy_mode = "always"
     if ntfy_enabled:
         ntfy_base_url = st.sidebar.text_input("ntfy Base URL", value=ntfy_base_url, key="sidebar_ntfy_base_url")
-        ntfy_topic = st.sidebar.text_input(
-            "Tópico ntfy",
-            value=ntfy_topic,
-            key="sidebar_ntfy_topic",
-            help="Se vazio, notificações são puladas silenciosamente.",
-        )
+        ntfy_topic = st.sidebar.text_input("Tópico ntfy", value=ntfy_topic, key="sidebar_ntfy_topic")
         mode_label = st.sidebar.radio(
             "Quando notificar",
-            options=["Sempre (resumo + alertas Critical/High)", "Notificar tudo (resumo + todas as ameaças)", "Apenas Critical/High"],
+            options=[
+                "Sempre (resumo + alertas Critical/High)",
+                "Notificar tudo (resumo + todas as ameaças)",
+                "Apenas Critical/High",
+            ],
             key="sidebar_ntfy_mode_label",
         )
         if mode_label.startswith("Sempre"):
@@ -176,21 +187,29 @@ def render_sidebar() -> SidebarConfig:
         else:
             ntfy_mode = "critical_high_only"
 
-    return SidebarConfig(
-        provider_name=provider_name,
-        api_key=api_key,
-        ollama_base_url=ollama_base_url,
-        anthropic_model=anthropic_model,
+    config = SidebarConfig(
+        provider_name=llm_provider,
+        api_key=llm_cfg["api_key"],
+        base_url=llm_cfg["base_url"],
+        secret_source=llm_cfg["secret_source"],
+        secret_ref=llm_cfg["secret_ref"],
+        aws_region=llm_cfg["aws_region"],
+        llm_chat_model=llm_cfg["llm_chat_model"],
+        llm_vision_model=llm_cfg["llm_vision_model"],
+        embedding_mode=emb_cfg["embedding_mode"],
+        embedding_provider_name=emb_cfg["embedding_provider_name"],
+        embedding_model=emb_cfg["embedding_model"],
+        embedding_base_url=emb_cfg["embedding_base_url"],
+        embedding_secret_source=emb_cfg["embedding_secret_source"],
+        embedding_secret_ref=emb_cfg["embedding_secret_ref"],
+        embedding_api_key=emb_cfg["embedding_api_key"],
         yolo_confidence_threshold=yolo_confidence_threshold,
-        rag_enabled=rag_enabled,
-        chroma_host=chroma_host,
-        chroma_port=chroma_port,
-        chroma_token=chroma_token,
         ntfy_enabled=ntfy_enabled,
         ntfy_base_url=ntfy_base_url,
         ntfy_topic=ntfy_topic,
         ntfy_mode=ntfy_mode,
     )
+    return config
 
 
-__all__ = ["SidebarConfig", "render_sidebar", "ANTHROPIC_MODEL_CHOICES"]
+__all__ = ["SidebarConfig", "render_sidebar"]

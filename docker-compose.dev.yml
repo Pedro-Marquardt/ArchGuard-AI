@@ -1,0 +1,3 @@
+# Hot-reload está habilitado por padrão em docker-compose.yml (volume ./app + runOnSave).
+# Este arquivo permanece apenas para compatibilidade com COMPOSE_FILE legado (--dev antigo).
+services: {}

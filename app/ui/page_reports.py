@@ -19,7 +19,10 @@ def render() -> None:
 
     report: Optional[StrideReport] = st.session_state.get("report")
     if report is None:
-        st.info("Execute uma análise na página 'Analisar' primeiro.")
+        st.info(
+            "Nenhuma análise na sessão. Execute uma análise na aba **Analisar** — "
+            "o relatório permanece ao trocar de aba até uma nova análise."
+        )
         return
 
     st.markdown("Baixe o relatório STRIDE completo no formato desejado:")
@@ -50,7 +53,15 @@ def render() -> None:
             use_container_width=True,
         )
 
-    if report.improved_diagram_svg:
+    if report.improved_mermaid_diagram:
+        st.download_button(
+            "🎨 Baixar Diagrama Aprimorado (Mermaid)",
+            data=report.improved_mermaid_diagram.encode("utf-8"),
+            file_name=f"{report.analysis_id}_aprimorado.mmd",
+            mime="text/plain",
+            use_container_width=True,
+        )
+    elif report.improved_diagram_svg:
         st.download_button(
             "🎨 Baixar Diagrama Aprimorado (SVG)",
             data=report.improved_diagram_svg.encode("utf-8"),

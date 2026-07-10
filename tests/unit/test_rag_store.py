@@ -8,15 +8,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import chromadb
 import pytest
 
 from app.core.rag_store import (
-    DEFAULT_COLLECTION_NAME,
     RagStore,
     RagStoreError,
     _extract_metadata,
     _extract_title,
     chunk_markdown_document,
+    collection_name_for_embedding,
     embed_fn_from_provider,
     local_embedding_function,
 )
@@ -134,6 +135,15 @@ class TestChunkMarkdownDocument:
         assert all(c["metadata"]["title"] == "Test Document Title" for c in chunks)
         assert all(c["metadata"]["fonte"] == "Test Source" for c in chunks)
 
+    def test_enriched_metadata_includes_domain_tags(self, sample_doc_path: Path):
+        chunks = chunk_markdown_document(sample_doc_path)
+        assert chunks
+        meta = chunks[0]["metadata"]
+        assert meta.get("doc_id") == "01"
+        assert meta.get("primary_domain")
+        assert meta.get("domains")
+        assert "component_types" in meta
+
     def test_no_none_values_in_metadata(self, sample_doc_path: Path):
         chunks = chunk_markdown_document(sample_doc_path)
         for chunk in chunks:
@@ -216,9 +226,50 @@ class TestRagStoreInMemory:
 
         assert len(results) == count
 
-    def test_default_collection_name(self):
+    def test_in_memory_default_collection_name(self):
         store = RagStore.in_memory()
-        assert store.collection_name == DEFAULT_COLLECTION_NAME
+        assert store.collection_name == "test__embedding"
+
+    def test_collection_name_for_embedding(self):
+        name = collection_name_for_embedding("openai", "text-embedding-3-small")
+        assert name == "openai__text-embedding-3-small"
+        long_name = collection_name_for_embedding("local", "paraphrase-multilingual-MiniLM-L12-v2")
+        assert long_name.startswith("local__")
+
+    def test_index_metadata_roundtrip(self, tmp_path: Path):
+        (tmp_path / "01-doc.md").write_text(SAMPLE_DOC, encoding="utf-8")
+        coll = collection_name_for_embedding("local", "test-model")
+        store = RagStore.in_memory(collection_name=coll)
+        store.ingest_markdown_files(tmp_path, fake_embed_fn)
+        store.update_index_metadata(embedding_provider="local", embedding_model="test-model")
+        assert store.is_indexed_for("local", "test-model")
+        assert not store.is_indexed_for("openai", "test-model")
+
+    def test_create_if_missing_false_on_empty_db(self):
+        client = chromadb.EphemeralClient()
+        store = RagStore(client=client, collection_name="missing_coll", create_if_missing=False)
+        assert store.collection is None
+        assert store.count() == 0
+        assert store.get_index_metadata() == {}
+
+    def test_create_if_missing_true_creates_collection(self):
+        client = chromadb.EphemeralClient()
+        store = RagStore(client=client, collection_name="new_coll", create_if_missing=True)
+        assert store.collection is not None
+        assert store.count() == 0
+
+    def test_existing_collection_opened_without_recreate(self, tmp_path: Path):
+        client = chromadb.EphemeralClient()
+        (tmp_path / "01-doc.md").write_text(SAMPLE_DOC, encoding="utf-8")
+        coll = collection_name_for_embedding("local", "m1")
+        first = RagStore(client=client, collection_name=coll, create_if_missing=True)
+        first.ingest_markdown_files(tmp_path, fake_embed_fn)
+        first.update_index_metadata(embedding_provider="local", embedding_model="m1")
+        assert first.count() > 0
+
+        second = RagStore(client=client, collection_name=coll, create_if_missing=False)
+        assert second.count() == first.count()
+        assert second.is_indexed_for("local", "m1")
 
 
 class TestLocalEmbeddingFunction:

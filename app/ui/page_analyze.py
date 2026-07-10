@@ -1,9 +1,4 @@
-"""Page: Analyze — upload a diagram and run the full STRIDE pipeline.
-
-Per PROMPT_MASTER_ARCHGUARD.md Tarefa 8.3. Wires together the sidebar config
-(app.ui.sidebar) with the core pipeline (app.core.stride_engine.run_pipeline)
-and the ntfy notification trigger rules (app.notifications.ntfy_client).
-"""
+"""Page: Analyze — upload a diagram and run the full STRIDE pipeline."""
 from __future__ import annotations
 
 import os
@@ -14,97 +9,219 @@ import streamlit as st
 from streamlit_mermaid import st_mermaid
 
 from ..core.image_loader import CairoNotAvailableError, SUPPORTED_EXTENSIONS, UnsupportedFileError
-from ..core.rag_store import RagStore, RagStoreError, embed_fn_from_provider
+from ..core.rag_ingest import rag_store_for_embedding
+from ..core.rag_store import RagStoreError, embed_fn_from_provider, local_embedding_function
 from ..core.schemas import StrideReport
-from ..core.stride_engine import StrideEngineError, generate_improved_diagram_svg, run_pipeline
+from ..core.mermaid_generator import normalize_mermaid_source
+from ..core.stride_engine import StrideEngineError, generate_improved_mermaid_diagram, run_pipeline
 from ..core.vision_detector import YoloDetector
 from ..llm.base import LLMProvider
 from ..llm.factory import get_provider
 from ..notifications.ntfy_client import notify_report
+from .provider_config_common import resolve_cloud_credential
+from .dialog_utils import dismiss_embedding_dialog
 from .sidebar import SidebarConfig
 from .theme import severity_badge_html
 
 _UPLOAD_TYPES = sorted(ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS)
+_LOCAL_PROVIDERS = frozenset({"ollama", "lmstudio"})
 
 
 @st.cache_resource(show_spinner="Carregando modelo YOLO...")
 def _load_yolo_detector(model_path: str) -> Optional[YoloDetector]:
-    """Load the ONNX YOLO detector once per Streamlit server process.
-
-    No secrets are involved (just a local file path), so caching here is
-    safe and avoids reloading the ONNX Runtime session on every analysis.
-    Returns None (graceful degradation to LLM-vision-only) if the model file
-    is missing or fails to load.
-    """
     try:
         return YoloDetector(model_path)
-    except Exception as exc:  # noqa: BLE001 - degrade gracefully to LLM-vision-only
+    except Exception as exc:  # noqa: BLE001
         st.sidebar.warning(f"Modelo YOLO indisponível em '{model_path}': {exc}")
         return None
 
 
+def _resolve_credential(
+    provider: str,
+    *,
+    secret_source: str,
+    secret_ref: Optional[str],
+    manual_value: Optional[str],
+    env_var: Optional[str],
+    aws_region: str = "us-east-1",
+) -> Optional[str]:
+    _ = (secret_source, secret_ref, env_var, aws_region)
+    if provider in _LOCAL_PROVIDERS:
+        return manual_value
+    resolved = resolve_cloud_credential(provider, manual_key=manual_value, kind="llm")
+    return resolved.value
+
+
+def _provider_kwargs(config: SidebarConfig, *, for_embedding: bool = False) -> dict:
+    provider = config.embedding_provider_name if for_embedding else config.provider_name
+    kwargs: dict = {}
+
+    if provider in _LOCAL_PROVIDERS:
+        kwargs["base_url"] = (
+            config.embedding_base_url if for_embedding else config.base_url
+        )
+        kwargs["embedding_model"] = config.embedding_model
+        if not for_embedding:
+            kwargs["chat_model"] = config.llm_chat_model
+            kwargs["vision_model"] = config.llm_vision_model
+    elif provider == "anthropic":
+        kwargs["model"] = config.llm_chat_model if not for_embedding else config.llm_chat_model
+        if for_embedding:
+            kwargs["embedding_model"] = config.embedding_model
+    elif provider == "bedrock":
+        kwargs["region"] = config.aws_region
+        if for_embedding:
+            kwargs["embedding_model"] = config.embedding_model
+        else:
+            kwargs["chat_model"] = config.llm_chat_model
+            kwargs["vision_model"] = config.llm_vision_model
+    else:
+        if for_embedding:
+            kwargs["embedding_model"] = config.embedding_model
+        else:
+            kwargs["chat_model"] = config.llm_chat_model
+            kwargs["vision_model"] = config.llm_vision_model
+
+    return kwargs
+
+
 def _build_provider(config: SidebarConfig) -> LLMProvider:
-    """Construct a fresh LLMProvider for this run. Never cached: it embeds the
-    user's API key, which per the master prompt's security rules must live
-    only in st.session_state, not in any process-wide cache."""
-    kwargs = {}
-    if config.provider_name == "ollama":
-        kwargs["base_url"] = config.ollama_base_url
-    elif config.provider_name == "anthropic":
-        kwargs["model"] = config.anthropic_model
-    return get_provider(config.provider_name, api_key=config.api_key, **kwargs)
+    credential = _resolve_credential(
+        config.provider_name,
+        secret_source=config.secret_source,
+        secret_ref=config.secret_ref,
+        manual_value=config.api_key,
+        env_var=config.env_var_for_provider,
+        aws_region=config.aws_region,
+    )
+    return get_provider(
+        config.provider_name,
+        api_key=credential,
+        **_provider_kwargs(config),
+    )
 
 
-def _build_rag(config: SidebarConfig, provider: LLMProvider):
-    """Construct a RagStore + embed_fn pair, or (None, None) if RAG is
-    disabled or ChromaDB is unreachable -- never blocks the pipeline."""
-    if not config.rag_enabled:
-        return None, None
+def _build_embedding_provider(config: SidebarConfig) -> LLMProvider:
+    credential = _resolve_credential(
+        config.embedding_provider_name,
+        secret_source=config.embedding_secret_source,
+        secret_ref=config.embedding_secret_ref,
+        manual_value=config.embedding_api_key,
+        env_var=config.embedding_env_var,
+        aws_region=config.aws_region,
+    )
+    return get_provider(
+        config.embedding_provider_name,
+        api_key=credential,
+        **_provider_kwargs(config, for_embedding=True),
+    )
+
+
+def _build_rag(config: SidebarConfig, llm_provider: LLMProvider):
     try:
-        rag = RagStore(host=config.chroma_host, port=config.chroma_port, token=config.chroma_token)
-        embed_fn = embed_fn_from_provider(provider)
+        rag = rag_store_for_embedding(
+            config.embedding_provider_name,
+            config.embedding_model,
+            create_if_missing=False,
+        )
+        if config.embedding_mode == "local":
+            embed_fn = local_embedding_function(config.embedding_model)
+        else:
+            emb_provider = _build_embedding_provider(config)
+            embed_fn = embed_fn_from_provider(emb_provider, local_model_name=config.embedding_model)
         return rag, embed_fn
     except RagStoreError as exc:
         st.warning(f"RAG (ChromaDB) indisponível, prosseguindo sem contexto adicional: {exc}")
         return None, None
 
 
-def render(config: SidebarConfig) -> None:
-    st.header("🔍 Analisar Diagrama de Arquitetura")
-    st.caption("Envie um diagrama (PNG/JPG/SVG/XML) para gerar a modelagem de ameaças STRIDE.")
+def render_analyze_workspace(config: SidebarConfig, *, show_header: bool = True) -> None:
+    """Upload diagram, run STRIDE pipeline, and show report."""
+    if show_header:
+        st.header("🔍 Analisar Diagrama de Arquitetura")
+        st.caption("Envie um diagrama (PNG/JPG/SVG/XML) para gerar a modelagem de ameaças STRIDE.")
 
-    uploaded = st.file_uploader("Diagrama de arquitetura", type=_UPLOAD_TYPES)
+    report: Optional[StrideReport] = st.session_state.get("report")
+    last_meta = st.session_state.get("last_analysis")
+    if report is not None and isinstance(last_meta, dict):
+        st.info(
+            f"Última análise: **{last_meta.get('filename', 'diagrama')}** "
+            f"(`{last_meta.get('analysis_id', report.analysis_id)}`) — "
+            "permanece disponível nas abas Dashboard e Relatórios."
+        )
+
+    uploaded = st.file_uploader(
+        "Diagrama de arquitetura",
+        type=_UPLOAD_TYPES,
+        key="analyze_diagram_uploader",
+    )
 
     if uploaded is not None and (uploaded.type or "").startswith("image/"):
         st.image(uploaded, caption=uploaded.name, use_column_width=True)
+    elif uploaded is None and st.session_state.get("last_upload_name"):
+        st.caption(f"Último arquivo enviado: `{st.session_state['last_upload_name']}`")
 
     if not config.is_ready:
-        st.info("Configure uma API key válida na barra lateral para habilitar a análise (ou selecione Ollama).")
+        st.info("Configure o LLM no botão **Configurar LLM** na barra lateral.")
+
+    rag_ok, rag_msg = config.rag_ready()
+    if not rag_ok:
+        st.warning(rag_msg)
 
     generate_improved = st.checkbox(
-        "🎨 Também gerar um diagrama aprimorado (SVG) com as melhorias recomendadas, para comparação",
+        "🎨 Também gerar diagrama aprimorado (Mermaid) com contramedidas recomendadas, para comparação",
         value=False,
         key="analyze_generate_improved_diagram",
-        help="Faz uma chamada extra ao LLM para desenhar uma versão da arquitetura já com as "
-        "contramedidas aplicadas (ex.: WAF, MFA, segmentação de rede), em formato SVG (leve).",
+        on_change=dismiss_embedding_dialog,
     )
 
+    can_analyze = config.is_ready and rag_ok and (
+        uploaded is not None or st.session_state.get("last_upload_bytes") is not None
+    )
     analyze_clicked = st.button(
         "🚀 Executar Análise STRIDE",
         type="primary",
-        disabled=uploaded is None or not config.is_ready,
+        disabled=not can_analyze,
+        on_click=dismiss_embedding_dialog,
     )
 
-    if analyze_clicked and uploaded is not None:
-        _run_analysis(uploaded, config, generate_improved_diagram=generate_improved)
+    if analyze_clicked:
+        if uploaded is not None:
+            _run_analysis(uploaded, config, generate_improved_diagram=generate_improved)
+        else:
+            _run_analysis_from_session(config, generate_improved_diagram=generate_improved)
 
-    report: Optional[StrideReport] = st.session_state.get("report")
+    report = st.session_state.get("report")
     if report is not None:
         _render_report(report)
 
 
+def render(config: SidebarConfig) -> None:
+    render_analyze_workspace(config, show_header=True)
+
+
 def _run_analysis(uploaded, config: SidebarConfig, generate_improved_diagram: bool = False) -> None:
     file_bytes = uploaded.getvalue()
+    st.session_state["last_upload_bytes"] = file_bytes
+    st.session_state["last_upload_name"] = uploaded.name
+    _execute_pipeline(file_bytes, uploaded.name, config, generate_improved_diagram)
+
+
+def _run_analysis_from_session(config: SidebarConfig, generate_improved_diagram: bool = False) -> None:
+    file_bytes = st.session_state.get("last_upload_bytes")
+    filename = st.session_state.get("last_upload_name", "diagram.png")
+    if not file_bytes:
+        st.error("Nenhum diagrama em memória — envie um arquivo novamente.")
+        return
+    _execute_pipeline(file_bytes, str(filename), config, generate_improved_diagram)
+
+
+def _execute_pipeline(
+    file_bytes: bytes,
+    filename: str,
+    config: SidebarConfig,
+    generate_improved_diagram: bool,
+) -> None:
     with st.spinner("Executando pipeline STRIDE (detecção → RAG → LLM)..."):
         try:
             provider = _build_provider(config)
@@ -114,7 +231,7 @@ def _run_analysis(uploaded, config: SidebarConfig, generate_improved_diagram: bo
 
             report = run_pipeline(
                 file_bytes=file_bytes,
-                filename=uploaded.name,
+                filename=filename,
                 provider=provider,
                 yolo=yolo,
                 rag=rag,
@@ -122,16 +239,16 @@ def _run_analysis(uploaded, config: SidebarConfig, generate_improved_diagram: bo
                 conf_threshold=config.yolo_confidence_threshold,
             )
             st.session_state["report"] = report
+            st.session_state["last_analysis"] = {
+                "analysis_id": report.analysis_id,
+                "filename": filename,
+                "generated_at": report.generated_at.isoformat(),
+            }
             st.success("Análise concluída com sucesso!")
 
             if generate_improved_diagram:
-                with st.spinner("Gerando diagrama aprimorado (SVG)..."):
-                    try:
-                        report.improved_diagram_svg = generate_improved_diagram_svg(report, provider)
-                        st.toast("Diagrama aprimorado gerado.", icon="🎨")
-                    except StrideEngineError as exc:
-                        # Never let this optional extra step break the main analysis result.
-                        st.warning(f"Não foi possível gerar o diagrama aprimorado: {exc}")
+                report.improved_mermaid_diagram = generate_improved_mermaid_diagram(report, provider=provider)
+                st.toast("Diagrama aprimorado gerado.", icon="🎨")
 
             if config.ntfy_enabled and config.ntfy_topic:
                 notify_report(config.ntfy_base_url, config.ntfy_topic, report, notify_mode=config.ntfy_mode)
@@ -143,7 +260,7 @@ def _run_analysis(uploaded, config: SidebarConfig, generate_improved_diagram: bo
             st.error(f"Falha na análise STRIDE: {exc}")
         except ValueError as exc:
             st.error(f"Configuração inválida: {exc}")
-        except Exception as exc:  # noqa: BLE001 - never let the UI crash on an unexpected error
+        except Exception as exc:  # noqa: BLE001
             st.error(f"Erro inesperado durante a análise: {exc}")
 
 
@@ -162,6 +279,36 @@ def _render_report(report: StrideReport) -> None:
         f"**Provedor LLM:** {report.llm_provider_used or 'n/a'}  |  "
         f"**Confiança média de detecção:** {report.detection_confidence_avg * 100:.0f}%"
     )
+
+
+    if report.detection_fusion:
+        with st.expander("Fusão YOLO + Vision"):
+            f = report.detection_fusion
+            c1, c2, c3 = st.columns(3)
+            c1.metric("YOLO", f.yolo_count)
+            c2.metric("Vision (gaps)", f.vision_count)
+            c3.metric("Combinados", f.combined_count)
+            st.caption(
+                f"Modo vision: **{f.vision_mode}** | "
+                f"Conf. YOLO: {f.yolo_avg_conf * 100:.0f}% | "
+                f"Conf. combinada: {f.combined_avg_conf * 100:.0f}% | "
+                f"Tipos: {', '.join(f.types_covered) or 'n/a'}"
+            )
+
+    if report.risk_assessment:
+        with st.expander("Rubrica de criticidade"):
+            ra = report.risk_assessment
+            st.write(ra.rubric_explanation or "—")
+            st.caption(
+                f"Confiança: **{ra.confidence_in_analysis}** | "
+                f"Base rubrica: {ra.risk_base_0_10:.1f} | "
+                f"STRIDE LLM: {ra.stride_llm_score:.1f} | "
+                f"Ajuste: {ra.qualitative_adjustment:+.1f} | "
+                f"Modo: {ra.blend_mode}"
+            )
+            if ra.analysis_warnings:
+                for w in ra.analysis_warnings:
+                    st.warning(w)
 
     if report.diagram_summary:
         st.markdown("#### 🖼️ Resumo do Diagrama")
@@ -194,14 +341,34 @@ def _render_report(report: StrideReport) -> None:
 
     if report.mermaid_diagram:
         st.markdown("#### 🗺️ Diagrama de Fluxo de Dados (Mermaid)")
+        base_mermaid = normalize_mermaid_source(report.mermaid_diagram)
         try:
-            st_mermaid(report.mermaid_diagram, height="420px")
+            st_mermaid(base_mermaid, height="420px")
         except Exception:
-            st.code(report.mermaid_diagram, language="text")
+            st.warning("Não foi possível renderizar o diagrama base; exibindo código Mermaid.")
+            st.code(base_mermaid, language="text")
 
-    if report.improved_diagram_svg:
+    if report.improved_mermaid_diagram:
         st.markdown("#### 🎨 Diagrama Aprimorado (Comparação)")
-        st.caption("Versão da arquitetura com as contramedidas recomendadas aplicadas, gerada pelo LLM em SVG.")
+        st.caption(
+            "Versão endurecida com nós de contramedida (WAF, MFA, KMS, SIEM, etc.) "
+            "inferidos das recomendações STRIDE."
+        )
+        hardened_mermaid = normalize_mermaid_source(report.improved_mermaid_diagram)
+        try:
+            st_mermaid(hardened_mermaid, height="480px")
+        except Exception:
+            st.warning("Não foi possível renderizar o diagrama aprimorado; exibindo código Mermaid.")
+            st.code(hardened_mermaid, language="text")
+        st.download_button(
+            "⬇️ Baixar diagrama aprimorado (Mermaid)",
+            data=hardened_mermaid.encode("utf-8"),
+            file_name=f"{report.analysis_id}_aprimorado.mmd",
+            mime="text/plain",
+        )
+    elif report.improved_diagram_svg:
+        st.markdown("#### 🎨 Diagrama Aprimorado (Comparação)")
+        st.caption("Versão legada em SVG (relatórios antigos).")
         st.markdown(report.improved_diagram_svg, unsafe_allow_html=True)
         st.download_button(
             "⬇️ Baixar diagrama aprimorado (SVG)",
@@ -236,4 +403,4 @@ def _render_report(report: StrideReport) -> None:
             st.markdown(f"{i}. {action}")
 
 
-__all__ = ["render"]
+__all__ = ["render", "render_analyze_workspace"]

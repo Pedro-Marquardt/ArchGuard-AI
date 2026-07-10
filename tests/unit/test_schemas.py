@@ -159,6 +159,13 @@ class TestStrideReport:
     def test_improved_diagram_svg_defaults_to_none(self):
         report = StrideReport(overall_risk_score=1.0, executive_summary="e")
         assert report.improved_diagram_svg is None
+        assert report.improved_mermaid_diagram is None
+
+    def test_improved_mermaid_diagram_roundtrips_through_json(self):
+        mmd = 'graph LR\n    a["A"] --> b["B"]'
+        report = StrideReport(overall_risk_score=1.0, executive_summary="e", improved_mermaid_diagram=mmd)
+        restored = StrideReport.model_validate_json(report.model_dump_json())
+        assert restored.improved_mermaid_diagram == mmd
 
     def test_improved_diagram_svg_roundtrips_through_json(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect/></svg>'

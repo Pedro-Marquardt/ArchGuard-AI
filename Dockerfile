@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 FROM python:3.11-slim
 
+ENV DEBIAN_FRONTEND=noninteractive
+
 # Native libs required at runtime:
 #   libcairo2/libpango-1.0-0 -> cairosvg (SVG -> PNG diagram uploads)
 #   libgl1/libglib2.0-0      -> opencv-python-headless / onnxruntime
@@ -12,7 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# sentence-transformers pulls torch; default Linux wheels bundle NVIDIA CUDA (~2 GB).
+# Pre-install CPU-only torch so pip skips cuda-toolkit / nvidia-* packages.
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 

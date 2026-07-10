@@ -20,7 +20,7 @@ relatórios exportáveis (PDF/JSON/Markdown), com alertas opcionais via [ntfy.sh
   arquitetura (`actor, gateway, compute, database, storage, message_bus`) detecta componentes no diagrama;
   se a confiança for baixa ou nada for detectado, o pipeline recorre automaticamente a um LLM com visão
   computacional (fallback/híbrido).
-- **Multi-LLM**: ChatGPT (OpenAI), Claude (Anthropic), Ollama (modelos locais, sem custo) e HuggingFace —
+- **Multi-LLM**: ChatGPT (OpenAI), Claude (Anthropic), AWS Bedrock, Ollama e LM Studio (locais) —
   todos por trás de uma única interface (`LLMProvider`), trocáveis a qualquer momento pela sidebar.
 - **RAG (ChromaDB)**: a análise STRIDE é enriquecida com uma base de conhecimento de 12 artigos técnicos
   sobre STRIDE (ver `RAG/*.md`), recuperados por similaridade semântica a cada análise.
@@ -61,8 +61,9 @@ flowchart TB
     subgraph LLM["app/llm — Multi-LLM Strategy"]
         M[OpenAI]
         N[Anthropic]
-        O[Ollama]
-        P[HuggingFace]
+        O[Bedrock]
+        P[Ollama]
+        P2[LM Studio]
     end
 
     subgraph EXT["Externos"]
@@ -92,15 +93,14 @@ ArchGuard-AI/
 │   ├── core/                      # schemas, image_loader, vision_detector, stride_engine,
 │   │                              # mermaid_generator, rag_store, prompts
 │   ├── llm/                       # LLMProvider (ABC) + factory + providers/ (openai, anthropic,
-│   │                              # ollama, huggingface)
+│   │                              # bedrock, ollama, lmstudio)
 │   ├── exporters/                 # pdf_exporter, json_exporter, markdown_exporter (+ templates/)
 │   └── notifications/             # ntfy_client
 ├── models/archguard-v1.onnx       # modelo YOLOv8n treinado (6 classes) — não retreinar
 ├── RAG/*.md                       # 12 artigos de conhecimento STRIDE (corpus do ChromaDB)
-├── scripts/ingest_rag.py          # ingestão idempotente do RAG/ no ChromaDB
 ├── jupyter/                       # notebooks originais (dataset builder + treino YOLO + RAG) — referência
 ├── tests/                         # pytest (conftest.py + tests/unit/*)
-├── docker-compose.yml             # chromadb + app + ollama (profile local-llm)
+├── docker-compose.yml             # chromadb + app (Streamlit)
 ├── Dockerfile
 ├── requirements.txt
 ├── .env.example
@@ -113,20 +113,40 @@ ArchGuard-AI/
 
 ### Opção A — Docker (recomendado)
 
-```powershell
-docker compose up --build -d          # sobe chromadb + app
-docker compose ps                     # confirma "healthy"
+Use os scripts do projeto — **sempre em background** (`-d`), evitando o bug `watch_events` do `docker-compose` v1:
+
+```bash
+chmod +x scripts/*.sh scripts/lib/*.sh   # só na primeira vez
+
+./scripts/docker-build.sh    # primeira vez (ou após mudar requirements/Dockerfile)
+./scripts/docker-up.sh --dev # desenvolvimento: hot-reload em ./app (sem rebuild a cada up)
+./scripts/docker-up.sh       # sobe sem rebuild (rápido, usa imagem já construída)
+./scripts/docker-logs.sh     # acompanha logs (Ctrl+C só sai dos logs)
+./scripts/docker-down.sh     # para tudo
 ```
 
-Acesse **http://localhost:8501**. Para usar Ollama (LLM 100% local, sem custo/API key), suba também o
-serviço opcional:
+Atalhos via Makefile: `make build`, `make up-dev`, `make up`, `make logs`, `make down`, `make ps`.
 
-```powershell
-docker compose --profile local-llm up -d     # sobe também o serviço ollama
-docker compose exec ollama ollama pull llama3.1   # (ou outro modelo de sua preferência)
+> **Não use** `docker-compose up` sem `-d` — o compose v1 antigo pode disparar `KeyError: 'id'` na thread `watch_events` (ruído interno do compose, não do app).
+
+**Hot-reload:** `./scripts/docker-up.sh --dev` monta `./app` no container; ao salvar um `.py`, o Streamlit recarrega sozinho. Mudanças em `requirements.txt` exigem `./scripts/docker-up.sh --build` (ou `make up-build`).
+
+Build separado (após mudar dependências ou Dockerfile):
+
+```bash
+./scripts/docker-up.sh --build
+# ou: ./scripts/docker-build.sh
 ```
 
-Para parar tudo: `docker compose down` (use `-v` para também apagar os volumes/dados persistidos).
+Acesse **http://localhost:8501**. Fluxo na UI:
+
+1. **Base RAG** (primeira tela) — configure embedding e clique em **Ingerir base RAG**
+2. **Analisar** — só liberado após ingestão com o mesmo modelo configurado
+3. Sidebar — **Provedor LLM** + **Configurar LLM** (inalterado)
+
+Para Ollama/LM Studio no host (fora do container), use `http://host.docker.internal:11434` ou `:1234` no modal de configuração.
+
+Para parar tudo: `docker-compose down` (use `-v` para também apagar os volumes/dados persistidos).
 
 ### Opção B — Local (sem Docker)
 
@@ -143,17 +163,11 @@ streamlit run app/main.py
 ChromaDB e (opcionalmente) Ollama precisam estar rodando separadamente (localmente ou via
 `docker compose up -d chromadb`).
 
-### Ingerindo a base RAG (necessário na primeira vez)
+### Ingerindo a base RAG
 
-```powershell
-# 100% local/gratuito (sentence-transformers, baixado uma vez do HF hub):
-python scripts/ingest_rag.py --source RAG/ --provider local
+Página **Base RAG** → configurar embedding → **Ingerir base RAG**.
 
-# ou usando embeddings de um provider com chave de API:
-python scripts/ingest_rag.py --source RAG/ --provider openai --api-key $env:OPENAI_API_KEY
-```
-
-O script é idempotente — reexecutar não duplica chunks (upsert por id determinístico).
+O processo é idempotente — reexecutar não duplica chunks (upsert por id determinístico). Se mudar o modelo de embedding, reingira pela UI.
 
 ---
 
@@ -165,12 +179,18 @@ um SDK fora de `app/llm/providers/`. A troca é feita **na sidebar da aplicaçã
 | Provider | Requer API key? | Observações |
 |---|---|---|
 | **ChatGPT (OpenAI)** | Sim | Texto: `gpt-4o-mini`; Visão: `gpt-4o`; Embeddings: `text-embedding-3-small` |
-| **Claude (Anthropic)** | Sim | Modelo selecionável na sidebar: `claude-haiku-4-5-20251001`, `claude-sonnet-5` (padrão) ou `claude-opus-4-8`; embeddings não suportados nativamente → fallback local (`sentence-transformers`) |
-| **Ollama (local)** | Não | Aponta para `http://localhost:11434` por padrão; visão só funciona com modelos multimodais locais (ex. `llava`) |
-| **HuggingFace** | Sim | Via `InferenceClient`; visão depende do modelo suportar multimodalidade |
+| **Claude (Anthropic)** | Sim | Modelo selecionável na sidebar; embeddings → fallback local (`sentence-transformers`) |
+| **AWS Bedrock** | Sim (Bedrock token) | Região padrão `us-east-1`; Converse API via `boto3`; embeddings → fallback local |
+| **Ollama (local)** | Não | Host no modal **Configurar LLM**; visão usa o mesmo modelo selecionado |
+| **LM Studio (local)** | Opcional | OpenAI-compatible; host e API key no modal **Configurar LLM** |
 
-As chaves de API informadas na sidebar **nunca são gravadas em disco, log ou repositório** — vivem apenas em
-`st.session_state` durante a sessão do navegador.
+**Credenciais:** **Vault** (dentro do modal do provider cloud) + chave de sessão ou `.env`. Paths: `archguard/openai`, `archguard/bedrock`, etc.
+
+**Modelos:** um selectbox **Modelo** por provider no modal **Configurar LLM** (usado para chat e visão). **Embeddings (RAG):** dropdown separado (`local`, `openai`, `ollama`, `lmstudio`) + modal **Configurar Embeddings**.
+
+**RAG:** sempre consultado automaticamente (ChromaDB via `CHROMA_HOST`/`CHROMA_PORT` no `.env` ou docker-compose). Ingestão pela página **Base RAG**.
+
+Chaves manuais na sidebar **nunca são gravadas em disco** — só na sessão Streamlit. Chaves no Vault ficam no container Vault local.
 
 ---
 

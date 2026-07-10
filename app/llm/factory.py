@@ -8,14 +8,15 @@ from __future__ import annotations
 
 from .base import LLMProvider
 from .providers.anthropic_provider import AnthropicProvider
-from .providers.huggingface_provider import HuggingFaceProvider
+from .providers.bedrock_provider import BedrockProvider
+from .providers.lmstudio_provider import LMStudioProvider
 from .providers.ollama_provider import OllamaProvider
 from .providers.openai_provider import OpenAIProvider
 
-SUPPORTED_PROVIDERS = ("openai", "anthropic", "ollama", "huggingface")
+SUPPORTED_PROVIDERS = ("openai", "anthropic", "bedrock", "ollama", "lmstudio")
 
-# Providers that run locally and therefore don't require an API key.
-_NO_KEY_REQUIRED = {"ollama"}
+# Providers that may run without a cloud API key (local endpoints).
+_NO_KEY_REQUIRED = {"ollama", "lmstudio"}
 
 
 def get_provider(name: str, api_key: str | None = None, **kwargs) -> LLMProvider:
@@ -23,9 +24,9 @@ def get_provider(name: str, api_key: str | None = None, **kwargs) -> LLMProvider
 
     Args:
         name: one of `SUPPORTED_PROVIDERS`.
-        api_key: required for every provider except "ollama".
-        **kwargs: forwarded to the provider constructor (e.g. `base_url` for
-            ollama, or `chat_model`/`vision_model`/`embedding_model` overrides).
+        api_key: required for cloud providers except optional for local ones.
+        **kwargs: forwarded to the provider constructor (e.g. `base_url`,
+            `region`, `model`, `chat_model` overrides).
 
     Raises:
         ValueError: if `name` is unknown or a required API key is missing.
@@ -43,9 +44,11 @@ def get_provider(name: str, api_key: str | None = None, **kwargs) -> LLMProvider
         return OpenAIProvider(api_key=api_key, **kwargs)
     if normalized == "anthropic":
         return AnthropicProvider(api_key=api_key, **kwargs)
-    if normalized == "huggingface":
-        return HuggingFaceProvider(api_key=api_key, **kwargs)
+    if normalized == "bedrock":
+        return BedrockProvider(api_key=api_key, **kwargs)
     if normalized == "ollama":
         return OllamaProvider(**kwargs)
+    if normalized == "lmstudio":
+        return LMStudioProvider(api_key=api_key, **kwargs)
 
     raise AssertionError("unreachable: unhandled provider name after validation")
