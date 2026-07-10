@@ -77,3 +77,24 @@ class TestRagConfig:
         monkeypatch.delenv("LOG_FORMAT", raising=False)
         config = config_module()
         assert config.resolve_log_format() == "text"
+
+
+class TestAuditConfig:
+    def test_audit_disabled_without_database_url(self, config_module, monkeypatch):
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        config = config_module()
+        assert config.database_url() is None
+        assert not config.audit_enabled()
+
+    def test_audit_enabled_with_database_url(self, config_module, monkeypatch):
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///tmp/test.db")
+        config = config_module()
+        assert config.audit_enabled()
+
+    def test_s3_enabled(self, config_module, monkeypatch):
+        monkeypatch.setenv("S3_ENDPOINT_URL", "http://localhost:9000")
+        monkeypatch.setenv("S3_ACCESS_KEY", "archguard")
+        monkeypatch.setenv("S3_SECRET_KEY", "archguard")
+        config = config_module()
+        assert config.s3_enabled()
+        assert config.s3_bucket_diagrams() == "archguard-diagrams"

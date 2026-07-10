@@ -1,8 +1,8 @@
 {
   "project": "ArchGuard-AI",
   "version": "2.1.0",
-  "last_updated": "2026-07-09T22:35:00",
-  "current_phase": 11,
+  "last_updated": "2026-07-10T00:30:00",
+  "current_phase": 12,
   "completed_phases": [
     0,
     1,
@@ -15,7 +15,8 @@
     8,
     9,
     10,
-    11
+    11,
+    12
   ],
   "notes": [
     "Reaproveitado models/archguard-v1.onnx (nao retreinado). Confirmado via onnxruntime: input 'images' [1,3,640,640], output 'output0' [1,10,8400] (raw, sem NMS), classes {0:actor,1:gateway,2:compute,3:database,4:storage,5:message_bus}.",
@@ -66,7 +67,9 @@
     "CORRECAO (pos-entrega, 2 bugs reportados apos uso real): (1) Diagrama aprimorado (SVG) truncado: _IMPROVED_DIAGRAM_MAX_TOKENS estava em 4096, insuficiente para SVGs reais com <defs>/<style>/multiplos componentes/boundaries -- resposta real do usuario foi cortada no meio do bloco <style>. Aumentado para 8192 (mesmo orcamento ja validado para a analise STRIDE em JSON) e adicionada instrucao explicita no DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT pedindo markup minificado (sem indentacao/espacos extras, nomes curtos de classe/id) e priorizando fechar o documento com </svg> completo em vez de adicionar mais detalhe decorativo. (2) Erro 'Error code: 400 - temperature is deprecated for this model' ao selecionar claude-sonnet-5: modelos Claude mais novos rejeitam o parametro temperature. Corrigido em app/llm/providers/anthropic_provider.py com um helper _create_message() que tenta a chamada normal com temperature e, se a API responder com anthropic.BadRequestError contendo 'temperature' + 'deprecated'/'not supported' na mensagem, refaz a chamada sem o parametro temperature (deteccao por conteudo da mensagem, nao por nome do modelo, para continuar correta com futuros modelos sem precisar de lista fixa). chat() e vision() agora usam esse helper; outros erros BadRequestError (ex.: nome de modelo invalido) continuam propagando normalmente. Testes: 3 novos em test_llm_providers.py (retry sem temperature em chat/vision, e confirmacao de que outros BadRequestError nao sao engolidos). Suite completa re-executada: 371 passed (+3), 2 skipped, sem regressao. Docker app reconstruido e reconfirmado (healthy).",
     "PIPELINE MULTI-AGENTE (2026-07): YOLO primeiro + LLM Vision complementar (detection_fusion.py) com merge e DetectionFusionMeta. Agentes LangChain via langchain_adapter + app/core/agents/ (RAG query, STRIDE, criticality, hardened mermaid). Rubrica híbrida em risk_rubric.py + RiskAssessment no StrideReport. Env: YOLO_LOCK_THRESHOLD, RISK_BLEND_MODE, AGENTS_ENABLED.",
     "RAG FINGERPRINT COLLECTIONS (2026-07): Chroma usa uma collection por embedding `{provider}__{model}` via collection_name_for_embedding(); rag_store_for_embedding() centraliza ingest/consulta. Metadata de chunk enriquecida (primary_domain, stride_categories, component_types). query_multi com quota RAG_CHUNKS_PER_TYPE e cap RAG_MAX_CHUNKS=12. RagQueryAgent normaliza per_type:*. Reset Chroma: deletar volume Docker e reingerir cada fingerprint.",
-    "DOCUMENTACAO (2026-07): README reescrito para v2.1 (pipeline multi-agente, Vault, RAG por fingerprint, 478 testes). Criados docs/architecture.md (camadas, modulos, pipeline, infra) e docs/flow-decisions.md (decisoes de orquestracao). Removido docs/project.md (notas MVP obsoletas). AGENTS.md e skill archguard-development apontam para os novos docs. workflow.md mantido como referencia historica do MVP."
+    "AUDIT EXECUTIONS (2026-07): PostgreSQL (tabela executions) + MinIO (bucket archguard-diagrams) persistem análises STRIDE bem-sucedidas. Diagrama original em s3://executions/{analysis_id}/diagram.{ext}; report_json JSONB. Aba Execuções: listagem, filtros, carregar sessão, export CSV/JSON ZIP/PDF ZIP (PDF com diagrama via export_pdf). Degradação graciosa se Postgres/MinIO down. Env: DATABASE_URL, S3_*.",
+    "DOCUMENTACAO (2026-07): README reescrito para v2.1 (pipeline multi-agente, Vault, RAG por fingerprint, 478 testes). Criados docs/architecture.md (camadas, modulos, pipeline, infra) e docs/flow-decisions.md (decisoes de orquestracao). Removido docs/project.md (notas MVP obsoletas). AGENTS.md e skill archguard-development apontam para os novos docs. workflow.md mantido como referencia historica do MVP.",
+    "FASE 12 AUDITORIA (2026-07-10): Implementacao completa de persistencia de execucoes STRIDE. app/audit/ (SQLAlchemy Execution + store.py: save/list/get/restore/export CSV-ZIP-PDF), app/storage/ (boto3 MinIO: diagrama_oficial, diagrama_flow_data, diagrama_aprimorado em s3://executions/{analysis_id}/). docker-compose.yml: postgres:16-alpine + minio + minio-init (scripts/minio-init.sh). app/ui/page_executions.py: filtros, expanders com preview Mermaid (mermaid_view.py), export PDF unico/ZIP, Restaurar sessao. app/ui/page_analyze.py chama save_execution() apos sucesso (nao-fatal). pdf_exporter: export_pdf_combined para lote. Degradacao graciosa sem DATABASE_URL ou com infra down. Testes: test_audit_store.py, test_storage_diagrams.py, test_page_executions.py (+30 casos). Suite: 508 passed. Docs: README, architecture.md, flow-decisions.md, AGENTS.md, skill atualizados."
   ],
   "yolo_model_available": true,
   "rag_ingested": true,

@@ -22,7 +22,7 @@ from app.core.schemas import (
 )
 from app.exporters.json_exporter import export_json
 from app.exporters.markdown_exporter import export_markdown, render_markdown
-from app.exporters.pdf_exporter import _escape, export_pdf
+from app.exporters.pdf_exporter import _escape, export_pdf, export_pdf_combined
 
 
 def _component(comp_id: str, name: str, comp_type: ComponentType, **kwargs) -> ArchitectureComponent:
@@ -262,6 +262,16 @@ class TestPdfExporter:
         assert result[:5] == b"%PDF-"
         assert len(result) > 1000
 
+    def test_pdf_with_diagram_bytes(self, fake_image_bytes):
+        report = _full_report()
+        result = export_pdf(
+            report,
+            diagram_bytes=fake_image_bytes,
+            diagram_content_type="image/png",
+        )
+        assert result[:5] == b"%PDF-"
+        assert len(result) > len(export_pdf(report))
+
     def test_handles_report_with_only_some_severities_present(self):
         # Only HIGH and LOW are present -- exercises the "skip severities with
         # zero vulnerabilities" branch for CRITICAL/MEDIUM/INFORMATIONAL.
@@ -278,6 +288,17 @@ class TestPdfExporter:
         )
         result = export_pdf(report)
         assert result[:5] == b"%PDF-"
+
+
+class TestExportPdfCombined:
+    def test_combined_pdf_contains_multiple_reports(self):
+        report_a = _full_report()
+        report_b = _full_report()
+        report_b = report_b.model_copy(update={"analysis_id": "analysis-second"})
+        combined = export_pdf_combined([(report_a, None, None), (report_b, None, None)])
+        single = export_pdf(report_a)
+        assert combined[:5] == b"%PDF-"
+        assert len(combined) > len(single)
 
 
 class TestEscapeHelper:

@@ -20,8 +20,9 @@ Registro das decisões de **orquestração e comportamento** do sistema. Para ma
 UI (page_analyze)  →  stride_engine.run_pipeline()  →  StrideReport
                               ↑ LLMProvider injetado
                               ↑ RagStore opcional
-notify_report()  ←  chamado na UI, NÃO no engine
-exportadores     ←  chamados na UI / page_reports
+notify_report()    ←  chamado na UI, NÃO no engine
+save_execution()   ←  chamado na UI após sucesso; falha não invalida o relatório
+exportadores       ←  chamados na UI / page_executions
 ```
 
 | Regra | Detalhe |
@@ -38,12 +39,13 @@ exportadores     ←  chamados na UI / page_reports
 Ordem obrigatória para o usuário:
 
 ```
-Base RAG  →  Ingerir corpus  →  Analisar  →  Dashboard / Relatórios
+Base RAG  →  Ingerir corpus  →  Analisar  →  Dashboard / Execuções
 ```
 
 | Decisão | Motivo |
 |---------|--------|
 | Aba **Base RAG** antes de **Analisar** | Garantir que a collection Chroma do embedding ativo existe; evita análise STRIDE sem contexto recuperável |
+| Aba **Execuções** para histórico e export | Relatórios persistidos ficam fora do fluxo principal; restaurar sessão reidrata **Analisar** / **Dashboard** sem reexecutar o pipeline |
 | Sidebar só para **configuração** | Abas principais para fluxo de trabalho; modais para credenciais e modelos por provider |
 | RAG **sempre consultado** na análise (sem toggle) | Consistência; falha de RAG degrada para contexto vazio, não cancela |
 | Credenciais em modais separados LLM vs embedding | Provider de chat/visão pode diferir do provider de embedding (ex. Claude + OpenAI embeddings) |
@@ -139,13 +141,31 @@ Vault (path archguard/<provider>)  →  manual (sessão UI)  →  env (.env)
 
 | Decisão | Detalhe |
 |---------|---------|
-| Três formatos: PDF, JSON, Markdown | JSON = `StrideReport.model_dump_json`; PDF escapa HTML em textos LLM (`_escape`) |
+| Três formatos: PDF, JSON, Markdown | JSON = `StrideReport.model_dump_json`; PDF escapa HTML em textos LLM (`_escape`) e pode embutir o diagrama oficial |
+| PDF em lote | `export_pdf_combined` concatena vários relatórios; ZIP com um PDF por `analysis_id` |
+| Export na aba **Execuções** | Por execução (PDF/JSON/MD) ou em lote (ZIP de PDFs ou PDF único filtrado) |
 | ntfy: três modos | `always`, `all` (todas as ameaças), `critical_high_only` |
 | Falha ntfy nunca quebra análise | `try/except` amplo no cliente |
 
 ---
 
-## 11. Docker e desenvolvimento
+## 11. Auditoria de execuções
+
+| Decisão | Motivo |
+|---------|--------|
+| Persistência **após** análise bem-sucedida | Só grava `StrideReport` completo; falhas de pipeline não poluem o histórico |
+| Postgres + MinIO separados | Metadados e JSON consultáveis em SQL; blobs de diagrama no object storage |
+| Três artefatos S3 por execução | Oficial (upload), flow Mermaid (pipeline), aprimorado (opt-in na análise) |
+| `save_execution()` na UI, não no engine | Mantém `run_pipeline()` puro; audit é side-effect opcional |
+| Degradação graciosa | Sem `DATABASE_URL` ou com Postgres/MinIO down → análise continua; aba Execuções informa indisponibilidade |
+| `restore_execution_to_session()` | Reidrata `st.session_state["report"]` e bytes do diagrama oficial para revisualização ou reanálise |
+| `analysis_id` único (IntegrityError ignorada) | Evita duplicata se o usuário reexecutar a mesma análise |
+
+Env: `DATABASE_URL`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET_DIAGRAMS`.
+
+---
+
+## 12. Docker e desenvolvimento
 
 | Decisão | Motivo |
 |---------|--------|
@@ -156,7 +176,7 @@ Vault (path archguard/<provider>)  →  manual (sessão UI)  →  env (.env)
 
 ---
 
-## 12. Escopo futuro (não implementado)
+## 13. Escopo futuro (não implementado)
 
 Ideias registradas para evolução pós-entrega — **fora do fluxo atual**:
 

@@ -6,7 +6,6 @@ from typing import Optional
 
 import pandas as pd
 import streamlit as st
-from streamlit_mermaid import st_mermaid
 
 from ..core.image_loader import CairoNotAvailableError, SUPPORTED_EXTENSIONS, UnsupportedFileError
 from ..core.rag_ingest import rag_store_for_embedding
@@ -18,8 +17,10 @@ from ..core.vision_detector import YoloDetector
 from ..llm.base import LLMProvider
 from ..llm.factory import get_provider
 from ..notifications.ntfy_client import notify_report
+from ..audit import save_execution
 from .provider_config_common import resolve_cloud_credential
 from .dialog_utils import dismiss_embedding_dialog
+from .mermaid_view import render_mermaid
 from .sidebar import SidebarConfig
 from .theme import severity_badge_html
 
@@ -147,7 +148,7 @@ def render_analyze_workspace(config: SidebarConfig, *, show_header: bool = True)
         st.info(
             f"Última análise: **{last_meta.get('filename', 'diagrama')}** "
             f"(`{last_meta.get('analysis_id', report.analysis_id)}`) — "
-            "permanece disponível nas abas Dashboard e Relatórios."
+            "permanece disponível nas abas **Dashboard** e **Execuções**."
         )
 
     uploaded = st.file_uploader(
@@ -156,8 +157,19 @@ def render_analyze_workspace(config: SidebarConfig, *, show_header: bool = True)
         key="analyze_diagram_uploader",
     )
 
+    restored_bytes = st.session_state.get("last_upload_bytes")
     if uploaded is not None and (uploaded.type or "").startswith("image/"):
         st.image(uploaded, caption=uploaded.name, use_column_width=True)
+    elif restored_bytes:
+        last_name = st.session_state.get("last_upload_name", "diagrama")
+        restored = (
+            isinstance(last_meta, dict)
+            and last_meta.get("analysis_id") == report.analysis_id
+            if report is not None
+            else bool(last_meta)
+        )
+        caption = f"{last_name} (restaurado da sessão)" if restored else last_name
+        st.image(restored_bytes, caption=caption, use_column_width=True)
     elif uploaded is None and st.session_state.get("last_upload_name"):
         st.caption(f"Último arquivo enviado: `{st.session_state['last_upload_name']}`")
 
@@ -222,12 +234,15 @@ def _execute_pipeline(
     config: SidebarConfig,
     generate_improved_diagram: bool,
 ) -> None:
-    with st.spinner("Executando pipeline STRIDE (detecção → RAG → LLM)..."):
+    with st.status("Iniciando análise STRIDE...", expanded=True) as status:
         try:
             provider = _build_provider(config)
             model_path = os.environ.get("YOLO_MODEL_PATH", "./models/archguard-v1.onnx")
             yolo = _load_yolo_detector(model_path)
             rag, embed_fn = _build_rag(config, provider)
+
+            def on_phase(label: str) -> None:
+                status.update(label=label)
 
             report = run_pipeline(
                 file_bytes=file_bytes,
@@ -237,30 +252,52 @@ def _execute_pipeline(
                 rag=rag,
                 embed_fn=embed_fn,
                 conf_threshold=config.yolo_confidence_threshold,
+                on_phase=on_phase,
             )
+
+            if generate_improved_diagram:
+                status.update(label="Gerando diagrama aprimorado (Mermaid)...")
+                report.improved_mermaid_diagram = generate_improved_mermaid_diagram(
+                    report, provider=provider
+                )
+                st.toast("Diagrama aprimorado gerado.", icon="🎨")
+
+            status.update(label="Salvando execução...")
             st.session_state["report"] = report
             st.session_state["last_analysis"] = {
                 "analysis_id": report.analysis_id,
                 "filename": filename,
                 "generated_at": report.generated_at.isoformat(),
             }
-            st.success("Análise concluída com sucesso!")
-
-            if generate_improved_diagram:
-                report.improved_mermaid_diagram = generate_improved_mermaid_diagram(report, provider=provider)
-                st.toast("Diagrama aprimorado gerado.", icon="🎨")
+            st.session_state["last_upload_bytes"] = file_bytes
+            st.session_state["last_upload_name"] = filename
+            save_execution(
+                report,
+                llm_provider=config.provider_name,
+                embedding_provider=config.embedding_provider_name,
+                embedding_model=config.embedding_model,
+                diagram_bytes=file_bytes,
+                diagram_filename=filename,
+            )
 
             if config.ntfy_enabled and config.ntfy_topic:
                 notify_report(config.ntfy_base_url, config.ntfy_topic, report, notify_mode=config.ntfy_mode)
                 st.toast("Notificação ntfy enviada.", icon="🔔")
 
+            status.update(label="Análise concluída", state="complete")
+            st.success("Análise concluída com sucesso!")
+
         except (UnsupportedFileError, CairoNotAvailableError) as exc:
+            status.update(label="Falha na análise", state="error")
             st.error(f"Arquivo não suportado: {exc}")
         except StrideEngineError as exc:
+            status.update(label="Falha na análise", state="error")
             st.error(f"Falha na análise STRIDE: {exc}")
         except ValueError as exc:
+            status.update(label="Falha na análise", state="error")
             st.error(f"Configuração inválida: {exc}")
         except Exception as exc:  # noqa: BLE001
+            status.update(label="Falha na análise", state="error")
             st.error(f"Erro inesperado durante a análise: {exc}")
 
 
@@ -314,6 +351,12 @@ def _render_report(report: StrideReport) -> None:
         st.markdown("#### 🖼️ Resumo do Diagrama")
         st.write(report.diagram_summary)
 
+    upload_bytes = st.session_state.get("last_upload_bytes")
+    if upload_bytes:
+        upload_name = st.session_state.get("last_upload_name", "diagrama")
+        st.markdown("#### 📎 Diagrama Original")
+        st.image(upload_bytes, caption=upload_name, use_column_width=True)
+
     if report.executive_summary:
         st.markdown("#### 📝 Resumo Executivo")
         st.write(report.executive_summary)
@@ -340,23 +383,45 @@ def _render_report(report: StrideReport) -> None:
         st.dataframe(df, use_container_width=True, hide_index=True)
 
     if report.mermaid_diagram:
-        st.markdown("#### 🗺️ Diagrama de Fluxo de Dados (Mermaid)")
+        m_col, r_col = st.columns([5, 1])
+        with m_col:
+            st.markdown("#### 🗺️ Diagrama de Fluxo de Dados (Mermaid)")
+        with r_col:
+            if st.button(
+                "↻ Atualizar",
+                key=f"mermaid-refresh-base-{report.analysis_id}",
+                help="Use se o diagrama não aparecer após restaurar a sessão ou trocar de aba.",
+            ):
+                st.rerun()
         base_mermaid = normalize_mermaid_source(report.mermaid_diagram)
         try:
-            st_mermaid(base_mermaid, height="420px")
+            render_mermaid(base_mermaid, height=420, key=f"mermaid-base-{report.analysis_id}")
         except Exception:
             st.warning("Não foi possível renderizar o diagrama base; exibindo código Mermaid.")
             st.code(base_mermaid, language="text")
 
     if report.improved_mermaid_diagram:
-        st.markdown("#### 🎨 Diagrama Aprimorado (Comparação)")
+        m_col, r_col = st.columns([5, 1])
+        with m_col:
+            st.markdown("#### 🎨 Diagrama Aprimorado (Comparação)")
+        with r_col:
+            if st.button(
+                "↻ Atualizar",
+                key=f"mermaid-refresh-improved-{report.analysis_id}",
+                help="Use se o diagrama não aparecer após restaurar a sessão ou trocar de aba.",
+            ):
+                st.rerun()
         st.caption(
             "Versão endurecida com nós de contramedida (WAF, MFA, KMS, SIEM, etc.) "
             "inferidos das recomendações STRIDE."
         )
         hardened_mermaid = normalize_mermaid_source(report.improved_mermaid_diagram)
         try:
-            st_mermaid(hardened_mermaid, height="480px")
+            render_mermaid(
+                hardened_mermaid,
+                height=480,
+                key=f"mermaid-improved-{report.analysis_id}",
+            )
         except Exception:
             st.warning("Não foi possível renderizar o diagrama aprimorado; exibindo código Mermaid.")
             st.code(hardened_mermaid, language="text")

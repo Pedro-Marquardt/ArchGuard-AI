@@ -6,12 +6,14 @@ import time
 import pytest
 
 from app.core.pipeline_trace import (
+    PIPELINE_PHASE_LABELS,
     PipelineTrace,
     RagChunkHit,
     RagMultiQueryResult,
     RagQuerySpec,
     chunk_source_doc,
     log_pipeline_event,
+    pipeline_phase_label,
     relevance_from_distance,
     text_preview,
 )
@@ -104,3 +106,11 @@ class TestHelpers:
 
     def test_log_pipeline_event_emits_structured_log(self):
         log_pipeline_event("rag_queries_built", "analysis-x", queries=[{"label": "global", "text": "q"}])
+
+
+class TestPipelinePhaseLabels:
+    def test_pipeline_phase_label_known_key(self):
+        assert pipeline_phase_label("rag") == PIPELINE_PHASE_LABELS["rag"]
+
+    def test_pipeline_phase_label_unknown_key_returns_key(self):
+        assert pipeline_phase_label("unknown_phase") == "unknown_phase"

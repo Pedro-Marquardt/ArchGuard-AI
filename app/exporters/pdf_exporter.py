@@ -16,7 +16,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from ..core.schemas import SeverityLevel, StrideReport, risk_band
 
@@ -88,6 +88,55 @@ def _table_style() -> TableStyle:
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ]
     )
+
+
+def _prepare_diagram_raster(diagram_bytes: bytes, content_type: str | None) -> bytes | None:
+    """Normalize diagram bytes to PNG raster for reportlab Image."""
+    if not diagram_bytes:
+        return None
+    mime = (content_type or "").lower()
+    if mime == "image/svg+xml" or diagram_bytes[:5].lstrip().startswith(b"<"):
+        try:
+            import cairosvg
+
+            return cairosvg.svg2png(bytestring=diagram_bytes)
+        except Exception:  # noqa: BLE001
+            return None
+    if mime in ("image/png", "image/jpeg", "image/jpg", "") or diagram_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return diagram_bytes
+    if mime == "image/jpeg" or diagram_bytes[:2] == b"\xff\xd8":
+        return diagram_bytes
+    return None
+
+
+def _diagram_section(
+    diagram_bytes: bytes | None,
+    diagram_content_type: str | None,
+    styles,
+) -> list:
+    elements: list = [Paragraph("Diagrama Analisado", styles["SectionHeading"])]
+    raster = _prepare_diagram_raster(diagram_bytes or b"", diagram_content_type)
+    if not raster:
+        elements.append(
+            Paragraph(
+                "Diagrama não disponível para incorporação neste PDF.",
+                styles["Normal"],
+            )
+        )
+        return elements
+
+    try:
+        img = Image(io.BytesIO(raster))
+        max_width = 16 * cm
+        if img.drawWidth > max_width:
+            scale = max_width / img.drawWidth
+            img.drawWidth *= scale
+            img.drawHeight *= scale
+        elements.append(img)
+    except Exception:  # noqa: BLE001
+        elements.append(Paragraph("Não foi possível renderizar o diagrama.", styles["Normal"]))
+    elements.append(Spacer(1, 0.4 * cm))
+    return elements
 
 
 def _cover_page(report: StrideReport, styles) -> list:
@@ -206,8 +255,25 @@ def _priority_actions_section(report: StrideReport, styles) -> list:
     return elements
 
 
-def export_pdf(report: StrideReport) -> bytes:
-    """Render a StrideReport into a formatted PDF document, returned as bytes."""
+def _report_elements(
+    report: StrideReport,
+    styles,
+    *,
+    diagram_bytes: bytes | None = None,
+    diagram_content_type: str | None = None,
+) -> list:
+    elements: list = []
+    elements.extend(_cover_page(report, styles))
+    elements.extend(_diagram_section(diagram_bytes, diagram_content_type, styles))
+    elements.extend(_components_section(report, styles))
+    elements.append(Spacer(1, 0.5 * cm))
+    elements.extend(_vulnerabilities_section(report, styles))
+    elements.append(Spacer(1, 0.5 * cm))
+    elements.extend(_priority_actions_section(report, styles))
+    return elements
+
+
+def _build_pdf_document(title: str) -> tuple[io.BytesIO, SimpleDocTemplate]:
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -216,20 +282,51 @@ def export_pdf(report: StrideReport) -> bytes:
         bottomMargin=2 * cm,
         leftMargin=2 * cm,
         rightMargin=2 * cm,
-        title="ArchGuard-AI STRIDE Report",
+        title=title,
     )
+    return buffer, doc
+
+
+def export_pdf(
+    report: StrideReport,
+    *,
+    diagram_bytes: bytes | None = None,
+    diagram_content_type: str | None = None,
+) -> bytes:
+    """Render a StrideReport into a formatted PDF document, returned as bytes."""
+    buffer, doc = _build_pdf_document("ArchGuard-AI STRIDE Report")
     styles = _build_styles()
+    doc.build(
+        _report_elements(
+            report,
+            styles,
+            diagram_bytes=diagram_bytes,
+            diagram_content_type=diagram_content_type,
+        )
+    )
+    return buffer.getvalue()
 
+
+def export_pdf_combined(
+    items: list[tuple[StrideReport, bytes | None, str | None]],
+) -> bytes:
+    """Render multiple STRIDE reports into a single PDF (one report after another)."""
+    if not items:
+        return b""
+    buffer, doc = _build_pdf_document("ArchGuard-AI STRIDE Reports")
+    styles = _build_styles()
     elements: list = []
-    elements.extend(_cover_page(report, styles))
-    elements.extend(_components_section(report, styles))
-    elements.append(Spacer(1, 0.5 * cm))
-    elements.extend(_vulnerabilities_section(report, styles))
-    elements.append(Spacer(1, 0.5 * cm))
-    elements.extend(_priority_actions_section(report, styles))
-
+    for report, diagram_bytes, diagram_content_type in items:
+        elements.extend(
+            _report_elements(
+                report,
+                styles,
+                diagram_bytes=diagram_bytes,
+                diagram_content_type=diagram_content_type,
+            )
+        )
     doc.build(elements)
     return buffer.getvalue()
 
 
-__all__ = ["export_pdf"]
+__all__ = ["export_pdf", "export_pdf_combined"]

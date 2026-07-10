@@ -8,9 +8,25 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from loguru import logger
+
+PipelinePhaseCallback = Callable[[str], None]
+
+PIPELINE_PHASE_LABELS: dict[str, str] = {
+    "image_load": "Preparando diagrama...",
+    "detection_fusion": "Vision processor — YOLO e detecção visual...",
+    "rag": "RAG researching — consultando base STRIDE...",
+    "stride_llm": "LLM analyse — modelagem STRIDE...",
+    "criticality": "LLM analyse — avaliação de criticidade...",
+    "report": "Montando relatório final...",
+}
+
+
+def pipeline_phase_label(phase_key: str) -> str:
+    """User-facing label for a pipeline phase key."""
+    return PIPELINE_PHASE_LABELS.get(phase_key, phase_key)
 
 TEXT_PREVIEW_LEN = 300
 
@@ -164,6 +180,8 @@ def log_pipeline_event(event: str, analysis_id: str, **payload: Any) -> None:
 
 
 __all__ = [
+    "PIPELINE_PHASE_LABELS",
+    "PipelinePhaseCallback",
     "PipelineTrace",
     "PhaseTrace",
     "RagChunkHit",
@@ -172,6 +190,7 @@ __all__ = [
     "TEXT_PREVIEW_LEN",
     "chunk_source_doc",
     "log_pipeline_event",
+    "pipeline_phase_label",
     "relevance_from_distance",
     "text_preview",
 ]

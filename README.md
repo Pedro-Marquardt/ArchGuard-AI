@@ -34,6 +34,7 @@ relatórios exportáveis (PDF/JSON/Markdown), com alertas opcionais via [ntfy.sh
 - **Alertas ntfy.sh:** resumo ao concluir + modos para Critical/High ou todas as ameaças.
 - **Diagrama aprimorado:** SVG hardened opcional e Mermaid endurecido para comparação visual.
 - **Dashboard:** Plotly (gauge de risco, STRIDE, severidade, heatmap componente × categoria).
+- **Auditoria de execuções:** PostgreSQL + MinIO (S3) persistem cada análise com três diagramas (`diagrama_oficial`, `diagrama_flow_data`, `diagrama_aprimorado`); aba **Execuções** com histórico, export em lote e **Restaurar sessão** (relatório + diagrama para **Analisar** / **Dashboard**).
 
 ---
 
@@ -44,8 +45,11 @@ flowchart LR
     subgraph UI["Streamlit"]
         RAG_TAB[Base RAG]
         ANALYZE[Analisar]
+        EXEC[Execuções]
         RAG_TAB -->|ingestão| CHROMA[(ChromaDB)]
         ANALYZE --> ENGINE
+        ANALYZE -->|persiste| AUDIT[(PostgreSQL + MinIO)]
+        EXEC --> AUDIT
     end
 
     subgraph ENGINE["stride_engine"]
@@ -76,13 +80,15 @@ Diagrama completo e tabela de módulos: **[docs/architecture.md](docs/architectu
 ArchGuard-AI/
 ├── app/
 │   ├── main.py                    # Entrypoint Streamlit (abas + sidebar)
-│   ├── config.py                  # APP_ENV, logging, thresholds via env
-│   ├── ui/                        # páginas, sidebar, modais LLM/embedding
+│   ├── config.py                  # APP_ENV, logging, thresholds, audit/S3 via env
+│   ├── ui/                        # páginas, sidebar, modais LLM/embedding, mermaid_view
 │   ├── core/                      # stride_engine, detection_fusion, agents/,
 │   │                              # rag_store, rag_ingest, risk_rubric, schemas
 │   ├── llm/                       # LLMProvider + factory + providers/ + model_catalog
 │   ├── secrets/                   # Vault + resolve_secret (Vault → manual → env)
-│   ├── exporters/                 # PDF, JSON, Markdown
+│   ├── audit/                     # PostgreSQL: tabela executions + export em lote
+│   ├── storage/                   # MinIO/S3: upload/download de diagramas
+│   ├── exporters/                 # PDF, JSON, Markdown (+ PDF combinado)
 │   └── notifications/             # ntfy_client
 ├── models/archguard-v1.onnx       # YOLOv8 treinado — não retreinar
 ├── RAG/*.md                       # 12 artigos STRIDE (corpus ChromaDB)
@@ -93,7 +99,7 @@ ArchGuard-AI/
 ├── samples/diagrams/              # diagramas de exemplo para testes manuais
 ├── scripts/                       # wrappers opcionais (docker-*.sh, vault-seed.sh)
 ├── tests/unit/                    # pytest
-├── docker-compose.yml             # app + chromadb + vault
+├── docker-compose.yml             # app + chromadb + postgres + minio + vault
 ├── Makefile                       # atalhos para os scripts (opcional)
 ├── requirements.txt
 ├── .env.example
@@ -110,7 +116,7 @@ ArchGuard-AI/
 cp .env.example .env    # opcional — defaults para dev local
 
 docker compose build    # primeira vez ou após mudar requirements/Dockerfile
-docker compose up -d    # sobe app + chromadb + vault em background
+docker compose up -d    # sobe app + chromadb + postgres + minio + vault em background
 ```
 
 Rebuild e subir de uma vez:
@@ -128,6 +134,8 @@ docker compose down          # para tudo (-v apaga volumes/Chroma)
 
 Acesse **http://localhost:8501**. O `docker-compose.yml` já monta `./app` no container com hot-reload ao salvar `.py`.
 
+**Serviços auxiliares:** Chroma `:8000`, Postgres `:5432`, MinIO API `:9000` / console `:9001`, Vault `:8200`.
+
 > Sempre use `-d` no `up` — `docker compose up` sem `-d` pode disparar o bug `watch_events` em versões antigas do Compose.
 
 **Atalhos opcionais:** o projeto inclui wrappers em `scripts/` (`docker-build.sh`, `docker-up.sh`, `docker-logs.sh`, `docker-down.sh`) e um `Makefile` (`make build`, `make up`, `make logs`, `make down`) que encapsulam os mesmos comandos com flags úteis (ex.: BuildKit).
@@ -137,6 +145,7 @@ Acesse **http://localhost:8501**. O `docker-compose.yml` já monta `./app` no co
 1. **Base RAG** — configure embedding e clique em **Ingerir base RAG**
 2. **Analisar** — liberado após ingestão com o mesmo modelo de embedding
 3. Sidebar — provedor LLM, **Configurar LLM**, embedding e **Configurar Embeddings**
+4. **Execuções** — histórico em expanders; três diagramas no S3; **Restaurar sessão**; export ZIP/PDF único
 
 **Vault (opcional):** após subir o stack, `./scripts/vault-seed.sh` envia chaves do `.env` para paths `archguard/<provider>`.
 
@@ -157,7 +166,7 @@ streamlit run app/main.py
 ChromaDB (e opcionalmente Vault/Ollama) precisam estar acessíveis — ou suba só os serviços via Docker:
 
 ```bash
-docker compose up -d chromadb vault
+docker compose up -d chromadb postgres minio vault
 ```
 
 ---
@@ -198,7 +207,7 @@ Na sidebar: habilite, informe o tópico e escolha o modo:
 pytest tests/ -v --cov=app --cov-report=term-missing
 ```
 
-Suite atual: **478 testes passando**; cobertura ≥ 96% em `app/core`, `app/llm`, `app/exporters` e `app/notifications`.
+Suite atual: **508 testes passando**; cobertura ≥ 96% em `app/core`, `app/llm`, `app/exporters` e `app/notifications`.
 
 > **Windows:** exit code do pytest pode ser não-zero por conflito OpenMP no shutdown (torch/sklearn). Confie na linha `N passed`. Use `$env:KMP_DUPLICATE_LIB_OK='TRUE'` se necessário.
 
@@ -215,6 +224,8 @@ Ver `.env.example`. Principais grupos:
 | LLM | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, `BEDROCK_REGION` |
 | Locais | `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL` |
 | Chroma | `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_TOKEN` |
+| Auditoria | `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` |
+| Diagramas (S3) | `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET_DIAGRAMS`, `S3_REGION` |
 | RAG | `RAG_MIN_RELEVANCE`, `RAG_MAX_CHUNKS`, `RAG_CHUNKS_PER_TYPE` |
 | Pipeline | `YOLO_CONFIDENCE_THRESHOLD`, `YOLO_LOCK_THRESHOLD`, `RISK_BLEND_MODE`, `AGENTS_ENABLED` |
 | ntfy | `NTFY_BASE_URL`, `NTFY_DEFAULT_TOPIC` |
@@ -228,6 +239,8 @@ Nenhuma chave é obrigatória para abrir a app — configure na UI ou no `.env` 
 - XML (draw.io): extrai rótulos textuais; não substitui análise visual quando há imagem.
 - Ollama vision só com modelos multimodais (`llava`, etc.).
 - Trocar modelo de embedding exige reingestão na aba **Base RAG**.
+- Auditoria requer PostgreSQL e MinIO acessíveis; se indisponíveis, a análise STRIDE continua (degradação graciosa).
+- Sem `DATABASE_URL`, a aba **Execuções** informa que a auditoria está desabilitada.
 
 ---
 

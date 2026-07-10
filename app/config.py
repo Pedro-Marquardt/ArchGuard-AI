@@ -114,3 +114,37 @@ def risk_blend_mode() -> RiskBlendMode:
 def agents_enabled() -> bool:
     return (os.getenv("AGENTS_ENABLED") or "true").strip().lower() not in ("0", "false", "no")
 
+
+def database_url() -> str | None:
+    """PostgreSQL connection URL for audit store (SQLAlchemy)."""
+    raw = (os.getenv("DATABASE_URL") or "").strip()
+    return raw or None
+
+
+def audit_enabled() -> bool:
+    return bool(database_url())
+
+
+def s3_endpoint_url() -> str | None:
+    return (os.getenv("S3_ENDPOINT_URL") or "").strip() or None
+
+
+def s3_access_key() -> str | None:
+    return (os.getenv("S3_ACCESS_KEY") or "").strip() or None
+
+
+def s3_secret_key() -> str | None:
+    return (os.getenv("S3_SECRET_KEY") or "").strip() or None
+
+
+def s3_bucket_diagrams() -> str:
+    return (os.getenv("S3_BUCKET_DIAGRAMS") or "archguard-diagrams").strip()
+
+
+def s3_region() -> str:
+    return (os.getenv("S3_REGION") or "us-east-1").strip()
+
+
+def s3_enabled() -> bool:
+    return bool(s3_endpoint_url() and s3_access_key() and s3_secret_key())
+

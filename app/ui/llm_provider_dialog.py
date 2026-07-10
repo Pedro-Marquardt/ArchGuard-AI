@@ -8,7 +8,6 @@ import streamlit as st
 
 from ..llm.model_catalog import LLM_PROVIDER_LABELS, get_default_model, get_model_choices
 from .dialog_utils import (
-    ACTIVE_LLM_DIALOG_KEY,
     dismiss_embedding_dialog,
     dismiss_llm_dialog,
     provider_dialog,
@@ -113,25 +112,27 @@ _LLM_DIALOGS = {
 }
 
 
-def request_llm_dialog(provider: str) -> None:
-    """Mark LLM dialog as open (survives Streamlit reruns)."""
+def open_llm_dialog(provider: str) -> None:
+    """Open LLM modal immediately (only on explicit button click)."""
     ensure_llm_model_default(provider)
     dismiss_embedding_dialog()
-    st.session_state[ACTIVE_LLM_DIALOG_KEY] = provider
+    if provider in _LLM_DIALOGS:
+        _LLM_DIALOGS[provider]()
+
+
+def request_llm_dialog(provider: str) -> None:
+    """Deprecated: use open_llm_dialog() for direct open without sticky rerun."""
+    open_llm_dialog(provider)
 
 
 def show_active_llm_dialog() -> None:
-    """Re-open LLM dialog if still active."""
-    provider = st.session_state.get(ACTIVE_LLM_DIALOG_KEY)
-    if not provider or provider not in _LLM_DIALOGS:
-        return
-    ensure_llm_model_default(provider)
-    _LLM_DIALOGS[provider]()
+    """No-op — LLM dialog opens only via open_llm_dialog()."""
+    return
 
 
 def open_llm_provider_dialog(provider: str) -> None:
-    """Request LLM dialog (shown once per run via show_active_provider_dialog)."""
-    request_llm_dialog(provider)
+    """Deprecated alias — use open_llm_dialog()."""
+    open_llm_dialog(provider)
 
 
 def read_llm_config(provider: str, state: Mapping[str, object] | None = None) -> dict:
@@ -173,6 +174,7 @@ def read_llm_config(provider: str, state: Mapping[str, object] | None = None) ->
 __all__ = [
     "LLM_PROVIDER_LABELS",
     "ensure_llm_model_default",
+    "open_llm_dialog",
     "open_llm_provider_dialog",
     "read_llm_config",
     "request_llm_dialog",

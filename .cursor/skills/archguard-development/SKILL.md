@@ -24,6 +24,8 @@ description: >-
 | `app/core/` | Pipeline (`stride_engine`), schemas, vision, mermaid, RAG, prompts |
 | `app/llm/` | `LLMProvider` (ABC) + `factory` + `providers/` — único lugar com SDKs LLM |
 | `app/secrets/` | Resolução de credenciais (ARN AWS em `dev` + fallback manual/env) |
+| `app/audit/` | PostgreSQL: persistência de execuções STRIDE + export em lote |
+| `app/storage/` | MinIO/S3: upload/download de diagramas por `analysis_id` |
 | `app/exporters/` | PDF/JSON/Markdown a partir de `StrideReport` |
 | `app/notifications/` | Cliente ntfy — nunca propaga exceção ao pipeline |
 | `RAG/*.md` | Corpus STRIDE (12 artigos); ingerir via página **Base RAG** |

@@ -25,7 +25,7 @@ from app.core.schemas import (
     StrideCategory,
     StrideReport,
 )
-from app.core.pipeline_trace import RagChunkHit, RagMultiQueryResult
+from app.core.pipeline_trace import PIPELINE_PHASE_LABELS, RagChunkHit, RagMultiQueryResult
 from app.core.stride_engine import (
     StrideEngineError,
     _apply_component_enrichment,
@@ -678,6 +678,33 @@ class TestRunPipeline:
 
         assert isinstance(report, StrideReport)
         assert all(c.source == DetectionSource.LLM_VISION for c in report.components)
+
+    def test_run_pipeline_invokes_on_phase_in_order(self):
+        yolo = _make_yolo_mock(
+            _make_yolo_result(detections=[], avg_confidence=0.0, needs_llm_fallback=True)
+        )
+        vision_payload = [{"name": "App", "type": "compute", "trust_level": "internal", "connected_to": []}]
+        provider = make_full_pipeline_provider(vision_payload)
+        phases: list[str] = []
+
+        run_pipeline(
+            _png_bytes(),
+            "diagram.png",
+            provider,
+            yolo=yolo,
+            conf_threshold=0.4,
+            on_phase=phases.append,
+        )
+
+        expected = [PIPELINE_PHASE_LABELS[k] for k in (
+            "image_load",
+            "detection_fusion",
+            "rag",
+            "stride_llm",
+            "criticality",
+            "report",
+        )]
+        assert phases == expected
 
     def test_xml_only_diagram_uses_text_extraction_and_flags_partial_support(self):
         xml_bytes = (

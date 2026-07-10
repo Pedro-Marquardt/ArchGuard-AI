@@ -39,7 +39,7 @@ from .mermaid_generator import (
     normalize_mermaid_source,
 )
 from .risk_rubric import build_risk_assessment
-from .pipeline_trace import PipelineTrace, log_pipeline_event
+from .pipeline_trace import PipelinePhaseCallback, PipelineTrace, log_pipeline_event, pipeline_phase_label
 from .prompts import (
     COMPONENT_DETECTION_SYSTEM_PROMPT,
     DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
@@ -108,6 +108,11 @@ _SVG_TAG_RE = re.compile(r"<svg[\s\S]*?</svg>", re.IGNORECASE)
 
 class StrideEngineError(Exception):
     """Raised when the pipeline cannot produce a usable STRIDE report at all."""
+
+
+def _emit_phase(on_phase: PipelinePhaseCallback | None, phase_key: str) -> None:
+    if on_phase is not None:
+        on_phase(pipeline_phase_label(phase_key))
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +656,7 @@ def run_pipeline(
     embed_fn: Optional[EmbedFn] = None,
     conf_threshold: Optional[float] = None,
     rag_top_k: int = 5,
+    on_phase: PipelinePhaseCallback | None = None,
 ) -> StrideReport:
     """Run the full ArchGuard-AI STRIDE pipeline end-to-end.
 
@@ -679,6 +685,7 @@ def run_pipeline(
 
     trace = PipelineTrace.new(filename=filename)
 
+    _emit_phase(on_phase, "image_load")
     with trace.phase("image_load") as image_phase:
         diagram = load_diagram(file_bytes, filename)
         shape = None
@@ -692,6 +699,7 @@ def run_pipeline(
         }
 
     fusion_meta: Optional[DetectionFusionMeta] = None
+    _emit_phase(on_phase, "detection_fusion")
     with trace.phase("detection_fusion") as detection_phase:
         try:
             components, detection_confidence_avg, detection_source, fusion_meta, detection_meta = (
@@ -701,6 +709,7 @@ def run_pipeline(
             raise StrideEngineError(str(exc)) from exc
         detection_phase.payload = detection_meta
 
+    _emit_phase(on_phase, "rag")
     rag_context, rag_meta = _query_rag_context(
         components,
         rag,
@@ -713,6 +722,7 @@ def run_pipeline(
     with trace.phase("rag") as rag_phase:
         rag_phase.payload = rag_meta
 
+    _emit_phase(on_phase, "stride_llm")
     with trace.phase("stride_llm") as stride_phase:
         analysis = run_stride_analysis_agent(
             provider,
@@ -771,6 +781,7 @@ def run_pipeline(
         "exposure": compute_exposure(components, data_flows, len(trust_boundaries)),
     }
 
+    _emit_phase(on_phase, "criticality")
     crit_out = run_criticality_agent(
         provider,
         components=components,
@@ -849,6 +860,7 @@ def run_pipeline(
         key = SeverityLevel(vuln.severity).value
         vuln_by_severity[key] = vuln_by_severity.get(key, 0) + 1
 
+    _emit_phase(on_phase, "report")
     with trace.phase("report") as report_phase:
         report_phase.payload = {
             "vuln_count_by_severity": vuln_by_severity,

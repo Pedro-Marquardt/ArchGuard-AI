@@ -12,10 +12,8 @@ from ..llm.model_catalog import (
     get_model_choices,
 )
 from .dialog_utils import (
-    ACTIVE_EMBEDDING_DIALOG_KEY,
     ACTIVE_LLM_DIALOG_KEY,
     dismiss_embedding_dialog,
-    mark_embedding_dialog_sticky,
     provider_dialog,
 )
 from .provider_config_common import (
@@ -106,21 +104,22 @@ _EMBEDDING_DIALOGS = {
 }
 
 
-def request_embedding_dialog(provider: str) -> None:
-    """Mark embedding dialog as open (survives Streamlit reruns on Base RAG)."""
+def open_embedding_dialog(provider: str) -> None:
+    """Open embedding modal immediately (only on explicit button click)."""
     ensure_embedding_model_default(provider)
     st.session_state.pop(ACTIVE_LLM_DIALOG_KEY, None)
-    st.session_state[ACTIVE_EMBEDDING_DIALOG_KEY] = provider
-    mark_embedding_dialog_sticky()
+    if provider in _EMBEDDING_DIALOGS:
+        _EMBEDDING_DIALOGS[provider]()
+
+
+def request_embedding_dialog(provider: str) -> None:
+    """Deprecated: use open_embedding_dialog() for direct open without sticky rerun."""
+    open_embedding_dialog(provider)
 
 
 def show_active_embedding_dialog() -> None:
-    """Re-open embedding dialog if still active (prefer show_active_provider_dialog)."""
-    provider = st.session_state.get(ACTIVE_EMBEDDING_DIALOG_KEY)
-    if not provider or provider not in _EMBEDDING_DIALOGS:
-        return
-    ensure_embedding_model_default(provider)
-    _EMBEDDING_DIALOGS[provider]()
+    """No-op — embedding dialog opens only via open_embedding_dialog()."""
+    return
 
 
 def open_embedding_provider_dialog(provider: str) -> None:
@@ -180,6 +179,7 @@ __all__ = [
     "EMBEDDING_PROVIDER_LABELS",
     "EmbeddingMode",
     "ensure_embedding_model_default",
+    "open_embedding_dialog",
     "open_embedding_provider_dialog",
     "read_embedding_config",
     "request_embedding_dialog",

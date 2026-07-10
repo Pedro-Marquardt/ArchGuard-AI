@@ -22,9 +22,24 @@ from app.config import configure_logging  # noqa: E402
 
 configure_logging()
 
-from app.ui import page_analyze, page_dashboard, page_rag_setup, page_reports  # noqa: E402
+from loguru import logger  # noqa: E402
+
+from app.audit import init_db  # noqa: E402
+from app.config import audit_enabled  # noqa: E402
+
+if audit_enabled():
+    try:
+        init_db()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Audit DB não inicializado no boot: {exc}")
+
+from app.ui import (  # noqa: E402
+    page_analyze,
+    page_dashboard,
+    page_executions,
+    page_rag_setup,
+)
 from app.ui.sidebar import render_sidebar  # noqa: E402
-from app.ui.dialog_utils import show_active_embedding_dialog, show_active_llm_dialog  # noqa: E402
 from app.ui.theme import PAGE_ICON, PAGE_TITLE, apply_theme, render_header  # noqa: E402
 
 st.set_page_config(page_title=PAGE_TITLE, page_icon=PAGE_ICON, layout="wide")
@@ -34,8 +49,8 @@ render_header()
 
 config = render_sidebar()
 
-tab_rag, tab_analyze, tab_dashboard, tab_reports = st.tabs(
-    ["📚 Base RAG", "🔍 Analisar", "📈 Dashboard", "📄 Relatórios"]
+tab_rag, tab_analyze, tab_dashboard, tab_executions = st.tabs(
+    ["📚 Base RAG", "🔍 Analisar", "📈 Dashboard", "Execuções"]
 )
 
 with tab_rag:
@@ -52,10 +67,8 @@ with tab_analyze:
 with tab_dashboard:
     page_dashboard.render()
 
-with tab_reports:
-    page_reports.render()
-
-show_active_llm_dialog()
+with tab_executions:
+    page_executions.render()
 
 st.sidebar.divider()
-st.sidebar.caption("ArchGuard-AI v2.0.0 — FIAP Software Security Hackathon 2026")
+st.sidebar.caption("ArchGuard-AI v2.1.0 — FIAP Software Security Hackathon 2026")

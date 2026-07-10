@@ -13,8 +13,8 @@ from .dialog_utils import dismiss_llm_dialog
 from .embedding_dialog import EmbeddingMode, read_embedding_config
 from .llm_provider_dialog import (
     ensure_llm_model_default,
+    open_llm_dialog,
     read_llm_config,
-    request_llm_dialog,
 )
 from .provider_config_common import (
     LOCAL_PROVIDERS,
@@ -136,7 +136,7 @@ def render_sidebar() -> SidebarConfig:
     ensure_llm_model_default(llm_provider)
 
     if st.sidebar.button("Configurar LLM", key="open_llm_dialog"):
-        request_llm_dialog(llm_provider)
+        open_llm_dialog(llm_provider)
 
     llm_cfg = read_llm_config(llm_provider)
     st.sidebar.caption(f"Modelo: `{llm_cfg['llm_chat_model']}`")

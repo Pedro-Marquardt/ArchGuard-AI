@@ -56,36 +56,13 @@ def provider_dialog(title: str, on_dismiss: Callable[[], None] | None = None):
 
 
 def show_active_embedding_dialog() -> None:
-    """Re-open embedding dialog only while sticky (explicit Base RAG flow)."""
-    from .embedding_dialog import _EMBEDDING_DIALOGS, ensure_embedding_model_default
-
-    if not st.session_state.get(EMBEDDING_DIALOG_STICKY_KEY):
-        return
-
-    emb_provider = st.session_state.get(ACTIVE_EMBEDDING_DIALOG_KEY)
-    current_emb = _current_embedding_provider_from_session()
-    if emb_provider and current_emb and emb_provider != current_emb:
-        dismiss_embedding_dialog()
-        emb_provider = None
-
-    if emb_provider and emb_provider in _EMBEDDING_DIALOGS:
-        ensure_embedding_model_default(emb_provider)
-        _EMBEDDING_DIALOGS[emb_provider]()
+    """No-op — embedding modal só abre via open_embedding_dialog() na Base RAG."""
+    return
 
 
 def show_active_llm_dialog() -> None:
-    """Re-open LLM dialog when opened from the sidebar."""
-    from .llm_provider_dialog import _LLM_DIALOGS, ensure_llm_model_default
-
-    llm_provider = st.session_state.get(ACTIVE_LLM_DIALOG_KEY)
-    current_llm = _current_llm_provider_from_session()
-    if llm_provider and current_llm and llm_provider != current_llm:
-        dismiss_llm_dialog()
-        llm_provider = None
-
-    if llm_provider and llm_provider in _LLM_DIALOGS:
-        ensure_llm_model_default(llm_provider)
-        _LLM_DIALOGS[llm_provider]()
+    """No-op — LLM modal só abre via open_llm_dialog() no sidebar."""
+    return
 
 
 def show_active_provider_dialog() -> None:

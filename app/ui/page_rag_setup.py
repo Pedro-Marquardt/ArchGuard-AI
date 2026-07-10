@@ -10,10 +10,10 @@ from ..core.rag_store import RagStoreError
 from ..llm.model_catalog import EMBEDDING_PROVIDER_CHOICES, EMBEDDING_PROVIDER_LABELS
 from .embedding_dialog import (
     ensure_embedding_model_default,
+    open_embedding_dialog,
     read_embedding_config,
-    request_embedding_dialog,
 )
-from .dialog_utils import dismiss_embedding_dialog, show_active_embedding_dialog
+from .dialog_utils import dismiss_embedding_dialog
 from .provider_config_common import (
     get_vault_cloud_presence,
     render_credential_status,
@@ -59,7 +59,7 @@ def _render_ingest_setup(config: SidebarConfig) -> None:
         )
 
     if st.button("Configurar Embeddings", key="rag_open_embedding_dialog", use_container_width=True):
-        request_embedding_dialog(emb_provider)
+        open_embedding_dialog(emb_provider)
 
     emb_cfg = read_embedding_config(emb_provider)
     st.info(f"Modelo selecionado: `{emb_cfg['embedding_model']}`")
@@ -137,7 +137,6 @@ def render(config: SidebarConfig) -> None:
 
         with st.expander("Reconfigurar embeddings / reingirir", expanded=False):
             _render_ingest_setup(config)
-        show_active_embedding_dialog()
         return
 
     st.header("Base de conhecimento RAG")
@@ -146,4 +145,3 @@ def render(config: SidebarConfig) -> None:
         "Este passo é obrigatório antes de usar **Analisar**."
     )
     _render_ingest_setup(config)
-    show_active_embedding_dialog()

@@ -14,7 +14,7 @@ Este repositório usa configuração Cursor em `.cursor/` para guiar o desenvolv
 Diagrama → YOLO (ONNX) → [fallback LLM vision] → RAG (ChromaDB) → STRIDE (LLM) → StrideReport → Export/UI
 ```
 
-Fluxo UI: **Base RAG** (embedding + ingestão) → **Analisar** (LLM na sidebar).
+Fluxo UI: **Base RAG** (embedding + ingestão) → **Analisar** (LLM na sidebar) → **Dashboard** / **Execuções** (histórico persistido).
 
 ## Regras Cursor (`.cursor/rules/`)
 

@@ -46,6 +46,10 @@ tenacity==8.5.0
 langchain-core==0.3.15
 langchain==0.3.7            # retry on external API calls (capped <9 for streamlit==1.38.0 compat)
 
+# === Audit (PostgreSQL + MinIO) ===
+sqlalchemy==2.0.36
+psycopg[binary]==3.2.3
+
 # === Testing ===
 pytest==8.3.2
 pytest-mock==3.14.0

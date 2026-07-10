@@ -21,9 +21,9 @@ flowchart TB
         RAG_PAGE[page_rag_setup]
         ANALYZE[page_analyze]
         DASH[page_dashboard]
-        REPORTS[page_reports]
+        EXEC[page_executions]
         SIDEBAR[sidebar + modais LLM/embedding]
-        MAIN --> RAG_PAGE & ANALYZE & DASH & REPORTS
+        MAIN --> RAG_PAGE & ANALYZE & DASH & EXEC
         MAIN --> SIDEBAR
     end
 
@@ -57,8 +57,16 @@ flowchart TB
         RESOLVER --> VAULT
     end
 
+    subgraph AUDIT["app/audit + app/storage"]
+        STORE[audit/store]
+        S3[storage/diagrams]
+        STORE --> S3
+    end
+
     subgraph EXT["Infra externa"]
         CHROMA[(ChromaDB)]
+        PG[(PostgreSQL)]
+        MINIO[(MinIO S3)]
         VAULT_SVC[(HashiCorp Vault)]
         NTFY[ntfy.sh]
         CLOUD[APIs LLM cloud]
@@ -70,16 +78,20 @@ flowchart TB
     end
 
     ANALYZE --> ENGINE
+    ANALYZE --> STORE
     RAG_PAGE --> RAG
+    EXEC --> STORE
     SIDEBAR --> RESOLVER
     RESOLVER --> VAULT_SVC
     ENGINE -. LLMProvider .-> FACTORY
     FACTORY --> CLOUD
     RAG <--> CHROMA
+    STORE <--> PG
+    S3 <--> MINIO
     ANALYZE --> NTFY_CLIENT --> NTFY
-    REPORTS --> EXP
+    EXP --> EXEC
     ENGINE --> StrideReport[(StrideReport)]
-    StrideReport --> DASH & REPORTS
+    StrideReport --> DASH & EXEC
 ```
 
 ---
@@ -89,8 +101,14 @@ flowchart TB
 | Caminho | Responsabilidade |
 |---------|------------------|
 | `app/main.py` | Entrypoint Streamlit; roteamento por abas; imports absolutos `from app.*` |
-| `app/config.py` | `APP_ENV`, logging, thresholds RAG/YOLO/risco via env |
-| `app/ui/` | Páginas, sidebar, modais de provider, tema — **side-effects de rede (ntfy) ficam aqui** |
+| `app/config.py` | `APP_ENV`, logging, thresholds RAG/YOLO/risco/audit/S3 via env |
+| `app/ui/` | Páginas, sidebar, modais de provider, tema — **side-effects de rede (ntfy, audit) ficam aqui** |
+| `app/ui/page_executions.py` | Histórico de análises, filtros, export em lote, restaurar sessão |
+| `app/ui/mermaid_view.py` | Renderização Mermaid confiável em expanders/tabs |
+| `app/audit/store.py` | Persistência PostgreSQL (`executions`) + export CSV/ZIP/PDF |
+| `app/audit/models.py` | Modelo SQLAlchemy `Execution` (report JSONB + refs S3) |
+| `app/storage/diagrams.py` | Upload/download de 3 artefatos por análise no MinIO |
+| `app/storage/s3_client.py` | Cliente boto3 para S3-compatible (MinIO local) |
 | `app/core/stride_engine.py` | Orquestração do pipeline; entrada diagrama + provider → `StrideReport` |
 | `app/core/detection_fusion.py` | YOLO primeiro + LLM Vision complementar; merge e `DetectionFusionMeta` |
 | `app/core/agents/` | Agentes LangChain (RAG query, STRIDE, criticidade, diagrama hardened) |
@@ -101,7 +119,7 @@ flowchart TB
 | `app/core/prompts.py` | System/user prompts; guardrail de escopo; instrução pt-BR |
 | `app/llm/` | `LLMProvider` (ABC), factory, catálogo de modelos — **único lugar com SDKs** |
 | `app/secrets/` | Resolução Vault → manual → env (`resolve_secret_with_meta`) |
-| `app/exporters/` | PDF, JSON, Markdown a partir de `StrideReport` |
+| `app/exporters/` | PDF (com diagrama embutido), JSON, Markdown; `export_pdf_combined` para lote |
 | `app/notifications/` | Cliente ntfy — falhas nunca propagam ao pipeline |
 | `models/archguard-v1.onnx` | YOLOv8 ONNX (6 classes) — **não retreinar** |
 | `RAG/*.md` | Corpus STRIDE (12 artigos) |
@@ -127,6 +145,27 @@ Fases instrumentadas por `PipelineTrace` (útil para debug em `docs/debug/`):
 - `generate_improved_diagram_svg()` — SVG hardened para comparação visual
 - `generate_improved_mermaid_diagram()` — Mermaid hardened (agente ou determinístico)
 - `notify_report()` — chamado em `page_analyze`, não no engine
+- `save_execution()` — chamado em `page_analyze` após análise bem-sucedida; falha não invalida o relatório
+
+---
+
+## Auditoria de execuções
+
+Após cada análise STRIDE concluída com sucesso, `page_analyze` chama `save_execution()`:
+
+1. **PostgreSQL** — tabela `executions` com metadados (provider, embedding, risco, contagens) e `report_json` (JSONB com o `StrideReport` completo).
+2. **MinIO (S3)** — até três artefatos por `analysis_id`:
+   - `diagrama_oficial` — upload original (PNG/JPG/SVG/XML)
+   - `diagrama_flow_data` — Mermaid DFD gerado pelo pipeline
+   - `diagrama_aprimorado` — Mermaid hardened (quando solicitado)
+
+Chaves S3: `executions/{analysis_id}/{artifact_name}.{ext}` no bucket `S3_BUCKET_DIAGRAMS` (default `archguard-diagrams`).
+
+**Habilitação:** `DATABASE_URL` não vazio → `audit_enabled()`. S3 exige `S3_ENDPOINT_URL`, `S3_ACCESS_KEY` e `S3_SECRET_KEY`.
+
+**Degradação graciosa:** Postgres ou MinIO indisponíveis → warning no log; análise STRIDE e UI continuam.
+
+**Aba Execuções:** listagem com filtros (LLM, banda de risco, nome do arquivo, contagem de componentes), preview de diagramas/Mermaid, export PDF único ou ZIP, **Restaurar sessão** (carrega `report` + diagrama oficial em `st.session_state` para **Analisar** / **Dashboard**).
 
 ---
 
@@ -195,6 +234,8 @@ Serviços em `docker-compose.yml`:
 |---------|--------|
 | `app` | Streamlit na porta 8501; volume `./app` em modo `--dev` |
 | `chromadb` | Vector store (imagem pinada `0.6.3`, alinhada ao cliente Python) |
+| `postgres` | Auditoria de execuções (`executions`); healthcheck `pg_isready` |
+| `minio` + `minio-init` | Object storage S3-compatible; bucket `archguard-diagrams` criado no boot |
 | `vault` + `vault-init` | Secrets Manager local para dev |
 
 Scripts: `./scripts/docker-{build,up,down,logs}.sh` e atalhos no `Makefile`.
