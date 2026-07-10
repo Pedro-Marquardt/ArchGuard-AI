@@ -1,0 +1,38 @@
+---
+description: Convenções Python/Streamlit do app ArchGuard-AI
+globs: app/**/*.py
+alwaysApply: false
+---
+
+# Convenções — app/
+
+## Imports
+
+- `app/main.py`: imports absolutos (`from app.ui...`) + `sys.path` para repo root.
+- Demais módulos em `app/`: imports relativos (`from ..core.schemas import ...`).
+
+## Separação de responsabilidades
+
+```python
+# ✅ UI orquestra
+report = run_pipeline(diagram_bytes, provider, rag_store, threshold)
+notify_report(report, topic=cfg.ntfy_topic, ...)  # na UI, não no engine
+
+# ❌ Lógica STRIDE ou SDK direto na UI
+from openai import OpenAI  # proibido fora de app/llm/providers/
+```
+
+## Prompts e parsing
+
+- Prompts em `app/core/prompts.py` — incluir scope guardrail e schema JSON documentado.
+- Engine tolera JSON imperfeito da LLM; preencher defaults em vez de crashar.
+
+## Streamlit
+
+- Config da sidebar via `SidebarConfig` (`app/ui/sidebar.py`).
+- API keys só em `st.session_state`.
+- Falhas de análise: `st.error()` + log; nunca derrubar o app.
+
+## Logging
+
+- Usar `loguru` (`from loguru import logger`) no core; evitar `print`.

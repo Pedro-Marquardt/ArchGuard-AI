@@ -90,5 +90,13 @@ _Nenhuma ação prioritária foi fornecida._
 {{ report.mermaid_diagram }}
 ```
 
+{% if report.improved_mermaid_diagram %}
+## Diagrama Aprimorado (Mermaid — contramedidas)
+
+```mermaid
+{{ report.improved_mermaid_diagram }}
+```
+{% endif %}
+
 ---
 *Gerado por ArchGuard-AI v2.0.0 — FIAP Software Security Hackathon 2026*

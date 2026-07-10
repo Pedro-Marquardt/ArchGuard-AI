@@ -1,0 +1,47 @@
+---
+description: Padrão Strategy para providers LLM do ArchGuard-AI
+globs: app/llm/**/*.py
+alwaysApply: false
+---
+
+# LLM Providers
+
+## Interface obrigatória
+
+Todo provider implementa `LLMProvider` (`app/llm/base.py`):
+
+- `chat()`, `vision()`, `embeddings()`, propriedade `name`
+- Erros: `LLMProviderError`, `EmbeddingsNotSupportedError`, `VisionNotSupportedError`
+- Retry: decorar chamadas de rede com `RETRY` do `base.py`
+
+## Providers suportados
+
+`openai`, `anthropic`, `bedrock`, `ollama`, `lmstudio`
+
+- **Locais** (`ollama`, `lmstudio`): host e modelo no modal **Configurar LLM**
+- **Bedrock**: `boto3` `bedrock-runtime.converse()`; token via Vault ou manual
+- **LM Studio**: OpenAI-compatible (`localhost:1234/v1`)
+- **Modelos**: catálogo em `app/llm/model_catalog.py`; modais por provider na sidebar
+
+## Onde colocar código
+
+| Local | Conteúdo |
+|-------|----------|
+| `providers/<nome>_provider.py` | Implementação + imports do SDK |
+| `factory.py` | `get_provider(name, ...)` — registro central |
+| `model_catalog.py` | Defaults e listas de modelos por provider |
+| `app/secrets/` | Vault (local) + `resolve_secret()` |
+| `app/ui/llm_provider_dialog.py` | Modal por provider LLM (Vault + credenciais + modelo) |
+| `app/ui/embedding_dialog.py` | Modal por provider de embedding (separado do LLM) |
+| Fora de `app/llm/` | Apenas `LLMProvider` injetado, nunca SDK |
+
+## Credenciais (Vault)
+
+- Paths fixos: `archguard/openai`, `archguard/bedrock`, etc.
+- Várias chaves no Vault; cada análise lê só o path do provider ativo
+- Resolver: `app.secrets.resolve_secret()` na UI — ordem Vault → manual → env
+- **Sem** AWS Secrets Manager na sidebar
+
+## Embeddings
+
+Anthropic e Bedrock não têm endpoint nativo de embedding na UI. Embeddings: dropdown próprio na sidebar (`local`, `openai`, `ollama`, `lmstudio`) + modal **Configurar Embeddings**. Fallback local via `rag_store.embed_fn_from_provider` quando o provider de embedding não expõe API.

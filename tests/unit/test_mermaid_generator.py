@@ -59,7 +59,7 @@ class TestNodeShapesByType:
     def test_message_bus_uses_parallelogram_shape(self):
         comp = _component("comp-1", "Kafka", ComponentType.MESSAGE_BUS)
         result = generate_mermaid_dfd([comp])
-        assert 'n_comp_1[/"Kafka"/]' in result
+        assert "n_comp_1[/Kafka/]" in result
 
     def test_unknown_uses_rectangle_shape(self):
         comp = _component("comp-1", "Mystery", ComponentType.UNKNOWN)
@@ -203,3 +203,153 @@ class TestSanitizationAndEscaping:
         boundary = TrustBoundary(id="tb:weird!", name="B", boundary_type="internet", components_inside=["comp-1"])
         result = generate_mermaid_dfd([a], trust_boundaries=[boundary])
         assert "subgraph n_tb_weird_ " in result
+
+
+class TestDottedEdges:
+    def test_explicit_dotted_flow_renders_with_dash_arrow(self):
+        a = _component("comp-1", "App", ComponentType.COMPUTE)
+        b = _component("comp-2", "SIEM", ComponentType.COMPUTE)
+        flows = [{"from_id": "comp-1", "to_id": "comp-2", "label": "logs", "style": "dotted"}]
+        result = generate_mermaid_dfd([a, b], flows=flows)
+        assert 'n_comp_1 -.->|"logs"| n_comp_2' in result
+
+
+class TestHardenedMermaidDfd:
+    def test_category_fallback_inserts_kms_for_database_tampering(self):
+        from app.core.schemas import StrideReport, StrideVulnerability, StrideCategory, SeverityLevel
+
+        gw = _component("gw-1", "API GW", ComponentType.GATEWAY, connected_to=["db-1"])
+        db = _component("db-1", "Postgres", ComponentType.DATABASE)
+        vuln = StrideVulnerability(
+            category=StrideCategory.TAMPERING,
+            severity=SeverityLevel.MEDIUM,
+            title="SQLi",
+            description="Injection risk",
+            affected_component_id="db-1",
+            attack_vector="SQL injection",
+            impact="Data leak",
+            countermeasures=["Validate input", "Use prepared statements", "Least privilege DB user"],
+            implementation_priority=2,
+        )
+        report = StrideReport(
+            overall_risk_score=5.0,
+            executive_summary="e",
+            components=[gw, db],
+            vulnerabilities=[vuln],
+        )
+        from app.core.mermaid_generator import generate_hardened_mermaid_dfd
+
+        result = generate_hardened_mermaid_dfd(report)
+        assert 'n_mit_kms_db_1["KMS / Criptografia"]' in result
+        assert "classDef mitigation" in result
+        assert "n_gw_1 --> n_db_1" in result
+
+    def test_data_flows_used_when_connected_to_empty(self):
+        from app.core.schemas import StrideReport, StrideVulnerability, StrideCategory, SeverityLevel
+
+        actor = _component("actor-1", "User", ComponentType.ACTOR)
+        gw = _component("gw-1", "API GW", ComponentType.GATEWAY)
+        vuln = StrideVulnerability(
+            category=StrideCategory.SPOOFING,
+            severity=SeverityLevel.HIGH,
+            title="Spoofing",
+            description="d",
+            affected_component_id="gw-1",
+            attack_vector="av",
+            impact="imp",
+            countermeasures=["Contramedida genérica", "Outra genérica", "Terceira genérica"],
+            implementation_priority=1,
+        )
+        report = StrideReport(
+            overall_risk_score=7.0,
+            executive_summary="e",
+            components=[actor, gw],
+            vulnerabilities=[vuln],
+            data_flows=[{"from_id": "actor-1", "to_id": "gw-1", "label": "HTTPS"}],
+        )
+        from app.core.mermaid_generator import generate_hardened_mermaid_dfd
+
+        result = generate_hardened_mermaid_dfd(report)
+        assert 'n_mit_waf_gw_1{{"WAF"}}' in result
+        assert "n_actor_1 --> n_mit_waf_gw_1" in result
+        assert "n_mit_waf_gw_1 -->" in result and "n_gw_1" in result
+
+    def test_waf_inserted_inline_before_gateway(self):
+        from app.core.schemas import StrideReport, StrideVulnerability, StrideCategory, SeverityLevel
+
+        actor = _component("actor-1", "User", ComponentType.ACTOR, connected_to=["gw-1"])
+        gw = _component("gw-1", "API GW", ComponentType.GATEWAY)
+        vuln = StrideVulnerability(
+            category=StrideCategory.SPOOFING,
+            severity=SeverityLevel.HIGH,
+            title="Spoofing",
+            description="d",
+            affected_component_id="gw-1",
+            attack_vector="av",
+            impact="imp",
+            countermeasures=["Deploy WAF in front of API", "Enable MFA", "Monitor with SIEM"],
+            implementation_priority=1,
+        )
+        report = StrideReport(
+            overall_risk_score=7.0,
+            executive_summary="e",
+            components=[actor, gw],
+            vulnerabilities=[vuln],
+        )
+        from app.core.mermaid_generator import generate_hardened_mermaid_dfd
+
+        result = generate_hardened_mermaid_dfd(report)
+        assert 'n_mit_waf_gw_1{{"WAF"}}' in result
+        assert "n_actor_1 --> n_mit_waf_gw_1" in result
+        assert "n_mit_waf_gw_1 -->" in result and "n_gw_1" in result
+        assert "Camada de Proteção" in result
+        assert "classDef mitigation" in result
+        assert "class n_mit_waf_gw_1" in result
+
+    def test_kms_adjacent_to_database_with_dotted_edge(self):
+        from app.core.schemas import StrideReport, StrideVulnerability, StrideCategory, SeverityLevel
+
+        db = _component("db-1", "Postgres", ComponentType.DATABASE)
+        vuln = StrideVulnerability(
+            category=StrideCategory.INFORMATION_DISCLOSURE,
+            severity=SeverityLevel.HIGH,
+            title="Data at rest",
+            description="d",
+            affected_component_id="db-1",
+            attack_vector="av",
+            impact="imp",
+            countermeasures=["Use KMS encryption at rest", "Rotate keys", "Restrict key access"],
+            implementation_priority=1,
+        )
+        report = StrideReport(
+            overall_risk_score=6.0,
+            executive_summary="e",
+            components=[db],
+            vulnerabilities=[vuln],
+        )
+        from app.core.mermaid_generator import generate_hardened_mermaid_dfd
+
+        result = generate_hardened_mermaid_dfd(report)
+        assert 'n_mit_kms_db_1["KMS / Criptografia"]' in result
+        assert 'n_mit_kms_db_1 -.->|"at rest"| n_db_1' in result
+
+
+class TestNormalizeMermaidSource:
+    def test_normalize_mermaid_strips_fence(self):
+        from app.core.mermaid_generator import normalize_mermaid_source, is_valid_mermaid_dfd
+
+        raw = """```mermaid
+graph LR
+    a["A"] --> b["B"]
+```"""
+        out = normalize_mermaid_source(raw)
+        assert out.startswith("graph LR")
+        assert is_valid_mermaid_dfd(out)
+
+    def test_normalize_json_wrapper(self):
+        from app.core.mermaid_generator import normalize_mermaid_source
+
+        raw = '{"mermaid": "graph LR\n    x[\"Node\"]"}'
+        out = normalize_mermaid_source(raw)
+        assert "graph LR" in out
+        assert "Node" in out

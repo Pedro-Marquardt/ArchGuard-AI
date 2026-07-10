@@ -1,20 +1,19 @@
 services:
   chromadb:
-    # Pinned (not `:latest`) to match the `chromadb==0.5.5` Python client in
-    # requirements.txt: the client's HttpClient validates the server's tenant
-    # via the deprecated v1 API, which newer server images (that only speak
-    # v2) reject with HTTP 410 Gone. Keep client/server versions in lockstep.
-    image: chromadb/chroma:0.5.5
+    # Pinned (not `:latest`) to match `chromadb==0.6.3` in requirements.txt.
+    # 0.6.x exposes API v2 (VectorDBZ, JS client 1.x) while keeping v1 for
+    # migration; keep client and server on the same version.
+    image: chromadb/chroma:0.6.3
     container_name: archguard-chromadb
     ports:
       - "8000:8000"
-    # Token auth is OFF by default so `docker compose up -d chromadb` works
+    # Suba com: ./scripts/docker-up.sh  (não use `docker-compose up` sem -d)
     # out of the box with the blank CHROMA_TOKEN in .env.example (chromadb's
     # server crashes on startup if CHROMA_SERVER_AUTHN_PROVIDER is set but no
     # actual credentials value is supplied). To enable auth for a
     # non-local/shared deployment: set CHROMA_TOKEN in .env, then uncomment
-    # the 4 lines below (RagStore/scripts/ingest_rag.py already forward the
-    # token as an Authorization header whenever CHROMA_TOKEN is non-empty).
+    # the 4 lines below (RagStore already forwards the token as an Authorization
+    # header whenever CHROMA_TOKEN is non-empty).
     environment: []
       # - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_TOKEN}
       # - CHROMA_SERVER_AUTHN_CREDENTIALS_PROVIDER=chromadb.auth.token_authn.TokenAuthCredentialsProvider
@@ -23,32 +22,77 @@ services:
     volumes:
       - chromadb_data:/chroma/chroma
 
+  vault:
+    image: hashicorp/vault:1.17
+    container_name: archguard-vault
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_ROOT_TOKEN:-dev-root-token}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  vault-init:
+    image: hashicorp/vault:1.17
+    container_name: archguard-vault-init
+    depends_on:
+      vault:
+        condition: service_healthy
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_ROOT_TOKEN:-dev-root-token}
+    volumes:
+      - ./scripts/vault-init.sh:/vault-init.sh:ro
+    entrypoint: ["/bin/sh", "/vault-init.sh"]
+    restart: "no"
+
   app:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # Reutiliza camadas da imagem anterior (BuildKit inline cache)
+      cache_from:
+        - archguard-app:latest
+    image: archguard-app:latest
     container_name: archguard-app
     ports:
       - "8501:8501"
+    env_file:
+      - .env
     environment:
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
       - CHROMA_TOKEN=${CHROMA_TOKEN:-}
-      - OLLAMA_BASE_URL=http://ollama:11434
       - YOLO_MODEL_PATH=/app/models/archguard-v1.onnx
+      - VAULT_ADDR=http://vault:8200
+      - VAULT_TOKEN=${VAULT_DEV_ROOT_TOKEN:-dev-root-token}
+      - SECRETS_BACKEND=auto
     depends_on:
       - chromadb
+      - vault
     volumes:
+      # Hot-reload: código em ./app no host substitui o da imagem (sem rebuild por .py)
+      - ./app:/app/app
       - ./models:/app/models:ro
       - ./RAG:/app/RAG:ro
-
-  ollama:
-    image: ollama/ollama:latest
-    container_name: archguard-ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    profiles: ["local-llm"] # only starts with: docker compose --profile local-llm up
+    command:
+      - streamlit
+      - run
+      - app/main.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.fileWatcherType
+      - poll
+      - --server.runOnSave
+      - "true"
+    restart: unless-stopped
 
 volumes:
   chromadb_data:
-  ollama_data:

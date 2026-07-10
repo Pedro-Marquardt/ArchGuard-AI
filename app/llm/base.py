@@ -1,7 +1,7 @@
 """Abstract interface every LLM provider must implement (Strategy pattern).
 
 All AI functionality in ArchGuard-AI goes through this interface. Concrete
-SDKs (openai, anthropic, huggingface_hub, ...) must never be imported outside
+SDKs (openai, anthropic, boto3, ...) must never be imported outside
 of `app/llm/providers/`.
 """
 from __future__ import annotations

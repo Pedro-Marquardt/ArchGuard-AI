@@ -6,6 +6,7 @@ usable through the `LLMProvider` interface (`chat()` / `vision()`).
 """
 from __future__ import annotations
 
+from .pipeline_trace import RagQuerySpec
 from .schemas import ComponentType
 
 # ---------------------------------------------------------------------------
@@ -117,6 +118,55 @@ def build_component_detection_prompt() -> str:
         '"connected_to": ["<name of another component this one has a direct data flow with>", ...]}\n\n'
         "Return ONLY the JSON array."
     )
+
+
+
+
+COMPONENT_DETECTION_COMPLEMENT_SYSTEM_PROMPT = f"""\
+{SCOPE_GUARDRAIL}
+
+{LANGUAGE_INSTRUCTION}
+
+You are a software architecture diagram analyst. YOLO has already detected some components with high confidence.
+Your job is to identify ONLY components NOT already in the locked list — do NOT duplicate locked items.
+
+Component categories:
+{CLASS_DESCRIPTIONS}
+
+Return ONLY a JSON array of NEW components (no markdown fences)."""
+
+
+def build_component_detection_complement_prompt(
+    locked: list,
+    missing_types: list[str],
+) -> str:
+    locked_json = []
+    for c in locked:
+        if hasattr(c, "model_dump"):
+            item = c.model_dump()
+        else:
+            item = c
+        locked_json.append({
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "type": getattr(item.get("type"), "value", item.get("type")),
+            "confidence": item.get("confidence"),
+            "bbox": item.get("bbox"),
+        })
+    missing_str = ", ".join(missing_types) if missing_types else "any missing types"
+    return (
+        "The following components are LOCKED (already detected by YOLO — do NOT repeat them):\n"
+        f"{locked_json}\n\n"
+        f"Identify ONLY additional components, especially types still needed: {missing_str}.\n"
+        "Return a JSON array where each item has: name, type, description, trust_level, connected_to "
+        "(may reference locked component names/ids). Return ONLY the JSON array."
+    )
+
+
+def _normalize_component_type_key(raw) -> str:
+    if isinstance(raw, ComponentType):
+        return raw.value
+    return str(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -272,14 +322,31 @@ def build_stride_analysis_prompt(
     )
 
 
-def build_rag_query(components: list[dict]) -> str:
-    """Build a RAG query string from the detected component types (+ a generic STRIDE framing).
+_STRIDE_APPLICABLE_BY_TYPE: dict[str, str] = {
+    "actor": "spoofing, repudiation (external entity)",
+    "gateway": "spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege (process)",
+    "compute": "spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege (process)",
+    "database": "tampering, repudiation (audit logs), information disclosure, denial of service (data store)",
+    "storage": "tampering, repudiation (audit logs), information disclosure, denial of service (data store)",
+    "message_bus": "spoofing, tampering, repudiation, information disclosure, denial of service, elevation of privilege (process)",
+    "unknown": "all applicable STRIDE categories",
+}
 
-    Used by `stride_engine.run_pipeline` to retrieve the most relevant knowledge-base
-    chunks before calling the main STRIDE analysis prompt.
+
+def _type_display_name(raw_type: str) -> str:
+    try:
+        return ComponentType(raw_type).value.replace("_", " ")
+    except ValueError:
+        return (raw_type or "unknown").replace("_", " ")
+
+
+def build_rag_query(components: list[dict]) -> str:
+    """Build a single global RAG query from detected component types (legacy helper).
+
+    Prefer `build_rag_queries()` for multi-query retrieval with full traceability.
     """
-    types_present = sorted({comp["type"] for comp in components}) if components else []
-    type_names = [ComponentType(t).value.replace("_", " ") for t in types_present]
+    types_present = sorted({_normalize_component_type_key(comp["type"]) for comp in components if comp.get("type")}) if components else []
+    type_names = [_type_display_name(t) for t in types_present]
     types_str = ", ".join(type_names) if type_names else "generic cloud/software architecture"
     return (
         f"STRIDE threat modeling for an architecture containing: {types_str}. "
@@ -287,6 +354,55 @@ def build_rag_query(components: list[dict]) -> str:
         "information disclosure, denial of service, elevation of privilege, "
         "and recommended countermeasures for these component types."
     )
+
+
+def build_rag_queries(components: list[dict]) -> list[RagQuerySpec]:
+    """Build labeled RAG queries: global, per detected type, and optional trust-boundary."""
+    queries: list[RagQuerySpec] = [RagQuerySpec(label="global", text=build_rag_query(components))]
+
+    types_present = sorted({_normalize_component_type_key(comp["type"]) for comp in components if comp.get("type")})
+    for comp_type in types_present:
+        of_type = [c for c in components if _normalize_component_type_key(c.get("type")) == comp_type]
+        names = [str(c.get("name") or "").strip() for c in of_type if c.get("name")]
+        names = [n for n in names if n][:5]
+        names_str = ", ".join(names) if names else "unnamed components"
+
+        yolo_confs = [
+            float(c["confidence"])
+            for c in of_type
+            if c.get("source") == "yolo" and c.get("confidence") is not None
+        ]
+        yolo_suffix = ""
+        if yolo_confs:
+            avg_conf = sum(yolo_confs) / len(yolo_confs)
+            yolo_suffix = f" YOLO avg confidence for this type: {avg_conf:.2f}."
+
+        applicable = _STRIDE_APPLICABLE_BY_TYPE.get(comp_type, _STRIDE_APPLICABLE_BY_TYPE["unknown"])
+        display = _type_display_name(comp_type)
+        queries.append(
+            RagQuerySpec(
+                label=f"per_type:{comp_type}",
+                text=(
+                    f"STRIDE threats for {display} components ({names_str}). "
+                    f"Applicable categories: {applicable}.{yolo_suffix} "
+                    "Include cloud-agnostic countermeasures and trust-boundary crossing risks."
+                ),
+            )
+        )
+
+    if any(c.get("type") in ("gateway", "actor") for c in components):
+        queries.append(
+            RagQuerySpec(
+                label="trust_boundary",
+                text=(
+                    "STRIDE threat modeling at trust boundaries between Internet/public zone and internal services. "
+                    "Focus on gateway and actor crossing points: spoofing external identities, tampering in transit, "
+                    "information disclosure across boundaries, denial of service at edge, elevation via exposed APIs."
+                ),
+            )
+        )
+
+    return queries
 
 
 # ---------------------------------------------------------------------------
@@ -392,6 +508,7 @@ __all__ = [
     "STRIDE_ANALYSIS_SYSTEM_PROMPT",
     "build_stride_analysis_prompt",
     "build_rag_query",
+    "build_rag_queries",
     "DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT",
     "build_diagram_improvement_prompt",
 ]

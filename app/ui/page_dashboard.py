@@ -23,7 +23,10 @@ def render() -> None:
 
     report: Optional[StrideReport] = st.session_state.get("report")
     if report is None:
-        st.info("Execute uma análise na página 'Analisar' primeiro.")
+        st.info(
+            "Nenhuma análise na sessão. Execute uma análise na aba **Analisar** — "
+            "o relatório permanece ao trocar de aba até uma nova análise."
+        )
         return
 
     _render_risk_gauge(report)

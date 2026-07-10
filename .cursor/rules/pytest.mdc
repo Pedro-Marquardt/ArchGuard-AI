@@ -1,0 +1,36 @@
+---
+description: Padrões de testes pytest do ArchGuard-AI
+globs: tests/**/*.py
+alwaysApply: false
+---
+
+# Testes — pytest
+
+## Regras
+
+- **Zero chamadas de rede reais** — mockar SDKs no import ou usar `mock_llm_provider`.
+- Fixtures compartilhadas em `tests/conftest.py`: `sample_report`, `fake_image_bytes`, etc.
+- Um arquivo por módulo: `tests/unit/test_<modulo>.py`.
+- Cobertura alvo: core, llm, exporters, notifications ≥96%.
+
+## Padrão de mock LLM
+
+```python
+@pytest.fixture
+def fake_provider():
+    class Fake(LLMProvider):
+        def chat(self, system, prompt, **kw): return '{"vulnerabilities": []}'
+        def vision(self, system, prompt, image_bytes, media_type="image/png"): return "[]"
+        def embeddings(self, texts): return [[0.0] * 384 for _ in texts]
+        @property
+        def name(self): return "fake"
+    return Fake()
+```
+
+## Executar
+
+```bash
+pytest tests/ -v --cov=app --cov-report=term-missing
+```
+
+Validar pela linha "N passed" (Windows pode ter exit code falso-positivo por OpenMP).

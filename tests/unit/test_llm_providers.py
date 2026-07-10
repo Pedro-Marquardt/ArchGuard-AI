@@ -13,7 +13,8 @@ import pytest
 from app.llm.base import EmbeddingsNotSupportedError, LLMProvider
 from app.llm.factory import SUPPORTED_PROVIDERS, get_provider
 from app.llm.providers.anthropic_provider import AnthropicProvider
-from app.llm.providers.huggingface_provider import HuggingFaceProvider, _to_sentence_embeddings
+from app.llm.providers.bedrock_provider import BedrockProvider
+from app.llm.providers.lmstudio_provider import LMStudioProvider
 from app.llm.providers.ollama_provider import OllamaProvider
 from app.llm.providers.openai_provider import OpenAIProvider
 
@@ -216,77 +217,87 @@ class TestOllamaProvider:
         assert provider.embeddings(["a"]) == [[1.0, 2.0]]
 
 
-def _fake_hf_chat_completion(text: str):
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+class TestLMStudioProvider:
+    def test_no_api_key_required(self, mocker):
+        mock_client_cls = mocker.patch("app.llm.providers.lmstudio_provider.OpenAI")
+        provider = LMStudioProvider()
+        assert provider.name == "lmstudio"
+        _, kwargs = mock_client_cls.call_args
+        assert kwargs["base_url"] == "http://localhost:1234/v1"
+        assert kwargs["api_key"] == "lm-studio"
 
-
-class TestHuggingFaceProvider:
-    def test_requires_api_key(self):
-        with pytest.raises(ValueError):
-            HuggingFaceProvider(api_key="")
+    def test_appends_v1_to_base_url(self, mocker):
+        mock_client_cls = mocker.patch("app.llm.providers.lmstudio_provider.OpenAI")
+        LMStudioProvider(base_url="http://myhost:1234/")
+        _, kwargs = mock_client_cls.call_args
+        assert kwargs["base_url"] == "http://myhost:1234/v1"
 
     def test_chat_returns_text(self, mocker):
-        mock_client_cls = mocker.patch("app.llm.providers.huggingface_provider.InferenceClient")
+        mock_client_cls = mocker.patch("app.llm.providers.lmstudio_provider.OpenAI")
         mock_client = mock_client_cls.return_value
-        mock_client.chat_completion.return_value = _fake_hf_chat_completion("hf reply")
+        mock_client.chat.completions.create.return_value = _fake_openai_chat_response("lm studio reply")
 
-        provider = HuggingFaceProvider(api_key="hf-test")
+        provider = LMStudioProvider()
+        assert provider.chat(system="sys", prompt="hi") == "lm studio reply"
+
+
+def _fake_bedrock_converse_response(text: str):
+    return {"output": {"message": {"content": [{"text": text}]}}}
+
+
+class TestBedrockProvider:
+    def test_requires_api_key(self):
+        with pytest.raises(ValueError):
+            BedrockProvider(api_key="")
+
+    def test_chat_returns_text(self, mocker):
+        mock_client = mocker.patch("boto3.client").return_value
+        mock_client.converse.return_value = _fake_bedrock_converse_response("bedrock says hi")
+
+        provider = BedrockProvider(api_key="bedrock-token", region="us-east-1")
         result = provider.chat(system="sys", prompt="hi")
 
-        assert result == "hf reply"
-        assert provider.name == "huggingface"
+        assert result == "bedrock says hi"
+        assert provider.name == "bedrock"
+        mock_client.converse.assert_called_once()
+        _, kwargs = mock_client.converse.call_args
+        assert kwargs["system"] == [{"text": "sys"}]
 
-    def test_vision_returns_text(self, mocker):
-        mock_client_cls = mocker.patch("app.llm.providers.huggingface_provider.InferenceClient")
-        mock_client = mock_client_cls.return_value
-        mock_client.chat_completion.return_value = _fake_hf_chat_completion("saw image")
+    def test_vision_sends_image_bytes(self, mocker):
+        mock_client = mocker.patch("boto3.client").return_value
+        mock_client.converse.return_value = _fake_bedrock_converse_response("saw diagram")
 
-        provider = HuggingFaceProvider(api_key="hf-test")
-        result = provider.vision(system="sys", prompt="analyze", image_bytes=b"\x89PNG\r\n")
+        provider = BedrockProvider(api_key="bedrock-token")
+        result = provider.vision(system="sys", prompt="analyze", image_bytes=b"\x89PNG\r\n", media_type="image/png")
 
-        assert result == "saw image"
+        assert result == "saw diagram"
+        _, kwargs = mock_client.converse.call_args
+        content = kwargs["messages"][0]["content"]
+        assert content[1]["image"]["format"] == "png"
+        assert content[1]["image"]["source"]["bytes"] == b"\x89PNG\r\n"
 
-    def test_embeddings_pools_per_token_output(self, mocker):
-        mock_client_cls = mocker.patch("app.llm.providers.huggingface_provider.InferenceClient")
-        mock_client = mock_client_cls.return_value
-        # shape (2 texts, 3 tokens, 2 dims)
-        mock_client.feature_extraction.return_value = [
-            [[1.0, 1.0], [3.0, 3.0], [5.0, 5.0]],
-            [[2.0, 2.0], [2.0, 2.0], [2.0, 2.0]],
-        ]
-
-        provider = HuggingFaceProvider(api_key="hf-test")
-        vectors = provider.embeddings(["a", "b"])
-
-        assert vectors == [[3.0, 3.0], [2.0, 2.0]]
-
-    def test_embeddings_passthrough_when_already_pooled(self, mocker):
-        mock_client_cls = mocker.patch("app.llm.providers.huggingface_provider.InferenceClient")
-        mock_client = mock_client_cls.return_value
-        mock_client.feature_extraction.return_value = [[0.1, 0.2], [0.3, 0.4]]
-
-        provider = HuggingFaceProvider(api_key="hf-test")
-        vectors = provider.embeddings(["a", "b"])
-
-        assert vectors == [[0.1, 0.2], [0.3, 0.4]]
-
-
-class TestToSentenceEmbeddingsHelper:
-    def test_single_text_per_token_shape(self):
-        raw = [[1.0, 1.0], [3.0, 3.0]]  # (tokens=2, dim=2), single input
-        result = _to_sentence_embeddings(raw, num_texts=1)
-        assert result == [[2.0, 2.0]]
+    def test_embeddings_not_supported(self, mocker):
+        mocker.patch("boto3.client")
+        provider = BedrockProvider(api_key="bedrock-token")
+        with pytest.raises(EmbeddingsNotSupportedError):
+            provider.embeddings(["text"])
 
 
 class TestFactory:
     def test_supported_providers_constant(self):
-        assert set(SUPPORTED_PROVIDERS) == {"openai", "anthropic", "ollama", "huggingface"}
+        assert set(SUPPORTED_PROVIDERS) == {
+            "openai",
+            "anthropic",
+            "bedrock",
+            "ollama",
+            "lmstudio",
+        }
 
     def test_unknown_provider_raises(self):
         with pytest.raises(ValueError):
             get_provider("not-a-provider", api_key="x")
 
-    @pytest.mark.parametrize("name", ["openai", "anthropic", "huggingface"])
+    @pytest.mark.parametrize("name", ["openai", "anthropic", "bedrock"])
     def test_missing_api_key_raises_for_keyed_providers(self, name):
         with pytest.raises(ValueError):
             get_provider(name, api_key=None)
@@ -296,6 +307,17 @@ class TestFactory:
         provider = get_provider("ollama", api_key=None)
         assert isinstance(provider, LLMProvider)
         assert provider.name == "ollama"
+
+    def test_lmstudio_does_not_require_api_key(self, mocker):
+        mocker.patch("app.llm.providers.lmstudio_provider.OpenAI")
+        provider = get_provider("lmstudio", api_key=None)
+        assert isinstance(provider, LMStudioProvider)
+        assert provider.name == "lmstudio"
+
+    def test_get_provider_bedrock(self, mocker):
+        mocker.patch("boto3.client")
+        provider = get_provider("bedrock", api_key="bedrock-token", region="us-east-1")
+        assert isinstance(provider, BedrockProvider)
 
     def test_get_provider_openai(self, mocker):
         mocker.patch("app.llm.providers.openai_provider.OpenAI")

@@ -1,1 +1,1 @@
-"""Concrete LLMProvider implementations: OpenAI, Anthropic, Ollama, HuggingFace."""
+"""Concrete LLMProvider implementations: OpenAI, Anthropic, Bedrock, Ollama, LM Studio."""

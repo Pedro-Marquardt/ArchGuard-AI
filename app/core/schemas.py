@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -142,6 +142,64 @@ class StrideVulnerability(BaseModel):
         return v
 
 
+
+
+class DetectionFusionMeta(BaseModel):
+    yolo_count: int = 0
+    vision_count: int = 0
+    combined_count: int = 0
+    yolo_avg_conf: float = Field(default=0.0, ge=0.0, le=1.0)
+    vision_avg_conf: float = Field(default=0.0, ge=0.0, le=1.0)
+    combined_avg_conf: float = Field(default=0.0, ge=0.0, le=1.0)
+    yolo_lock_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    locked_yolo_count: int = 0
+    vision_mode: str = "complement"
+    types_covered: list[str] = Field(default_factory=list)
+    types_missing_before_vision: list[str] = Field(default_factory=list)
+
+
+class RagQueryPlanItem(BaseModel):
+    label: str
+    text: str
+
+
+class RagQueryPlan(BaseModel):
+    rationale: str = ""
+    queries: list[RagQueryPlanItem] = Field(default_factory=list)
+
+
+class RiskAssessment(BaseModel):
+    detection_quality_score: float = Field(ge=0.0, le=1.0)
+    rag_quality_score: float = Field(ge=0.0, le=1.0)
+    vuln_severity_score: float = Field(ge=0.0, le=1.0)
+    stride_coverage_score: float = Field(ge=0.0, le=1.0)
+    exposure_score: float = Field(ge=0.0, le=1.0)
+    risk_base_0_10: float = Field(ge=0.0, le=10.0)
+    stride_llm_score: float = Field(ge=0.0, le=10.0)
+    qualitative_adjustment: float = Field(default=0.0, ge=-2.0, le=2.0)
+    overall_risk_score: float = Field(ge=0.0, le=10.0)
+    risk_band: str = ""
+    blend_mode: str = "hybrid"
+    rubric_explanation: str = ""
+    confidence_in_analysis: str = "medium"
+    critical_findings: list[str] = Field(default_factory=list)
+    priority_actions: list[str] = Field(default_factory=list)
+    analysis_warnings: list[str] = Field(default_factory=list)
+
+
+class HardenedDiagramSpec(BaseModel):
+    mermaid: str
+    mitigation_nodes: list[str] = Field(default_factory=list)
+    rationale: str = ""
+
+
+class PipelineContext(BaseModel):
+    analysis_id: str
+    diagram_hint: str = ""
+    components: list[ArchitectureComponent] = Field(default_factory=list)
+    rag_context: list[str] = Field(default_factory=list)
+    detection_fusion: Optional[DetectionFusionMeta] = None
+
 class StrideReport(BaseModel):
     """The final, validated output of the ArchGuard-AI pipeline."""
 
@@ -158,12 +216,19 @@ class StrideReport(BaseModel):
     # category value -> number of vulnerabilities in that category.
     stride_matrix: dict[str, int] = Field(default_factory=dict)
     mermaid_diagram: str = ""
+    # Explicit edges from the STRIDE LLM response — used by the hardened DFD when
+    # YOLO components have empty connected_to (detection does not infer topology).
+    data_flows: list[dict[str, Any]] = Field(default_factory=list)
     detection_confidence_avg: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_provider_used: str = ""
-    # Optional, on-demand LLM-generated SVG depicting a hardened version of the
-    # architecture (countermeasures applied) for side-by-side comparison with
-    # the original. None unless the user explicitly requested it in the UI.
+    # Optional hardened DFD (Mermaid) derived deterministically from STRIDE
+    # countermeasures — rendered like mermaid_diagram for visual consistency.
+    # None unless the user explicitly requested it in the UI.
+    improved_mermaid_diagram: Optional[str] = None
+    # Legacy LLM-generated SVG (deprecated; kept for backward-compatible JSON).
     improved_diagram_svg: Optional[str] = None
+    detection_fusion: Optional[DetectionFusionMeta] = None
+    risk_assessment: Optional[RiskAssessment] = None
 
     @model_validator(mode="after")
     def _derive_consistency_fields(self) -> "StrideReport":
@@ -195,6 +260,12 @@ class StrideReport(BaseModel):
 __all__ = [
     "ComponentType",
     "DetectionSource",
+    "DetectionFusionMeta",
+    "RagQueryPlan",
+    "RagQueryPlanItem",
+    "RiskAssessment",
+    "HardenedDiagramSpec",
+    "PipelineContext",
     "StrideCategory",
     "SeverityLevel",
     "severity_weight",

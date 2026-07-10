@@ -1,0 +1,10 @@
+# Override para build com BuildKit (Dockerfile.buildkit + cache apt/pip).
+# Ativado automaticamente por ./scripts/docker-build.sh
+# Uso manual: COMPOSE_FILE=docker-compose.yml:docker-compose.buildkit.yml docker-compose up --build -d
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.buildkit
+      cache_from:
+        - archguard-app:latest

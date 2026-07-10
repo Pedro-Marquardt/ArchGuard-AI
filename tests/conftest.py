@@ -11,6 +11,8 @@ from __future__ import annotations
 import io
 from typing import Callable, Union
 
+import os
+
 import pytest
 from PIL import Image
 
@@ -27,6 +29,11 @@ from app.core.schemas import (
 from app.llm.base import LLMProvider
 
 ChatOrVisionResponse = Union[str, Callable[[str, str], str]]
+
+
+@pytest.fixture(autouse=True)
+def _disable_langchain_agents_in_tests(monkeypatch):
+    monkeypatch.setenv("AGENTS_ENABLED", "false")
 
 
 @pytest.fixture
