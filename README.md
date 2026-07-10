@@ -91,10 +91,10 @@ ArchGuard-AI/
 │   ├── flow-decisions.md          # decisões de orquestração e comportamento
 │   └── workflow.md                # guia histórico do MVP
 ├── samples/diagrams/              # diagramas de exemplo para testes manuais
-├── scripts/                       # docker-*.sh, vault-init.sh, vault-seed.sh
+├── scripts/                       # wrappers opcionais (docker-*.sh, vault-seed.sh)
 ├── tests/unit/                    # pytest
 ├── docker-compose.yml             # app + chromadb + vault
-├── Makefile                       # atalhos build/up/logs
+├── Makefile                       # atalhos para os scripts (opcional)
 ├── requirements.txt
 ├── .env.example
 └── build_state.json               # histórico de fases e gotchas
@@ -107,20 +107,32 @@ ArchGuard-AI/
 ### Opção A — Docker (recomendado)
 
 ```bash
-chmod +x scripts/*.sh          # só na primeira vez
+cp .env.example .env    # opcional — defaults para dev local
 
-./scripts/docker-build.sh      # primeira vez ou após mudar requirements/Dockerfile
-./scripts/docker-up.sh --dev   # hot-reload em ./app
-./scripts/docker-up.sh         # sobe sem rebuild
-./scripts/docker-logs.sh         # acompanha logs
-./scripts/docker-down.sh       # para tudo
+docker compose build    # primeira vez ou após mudar requirements/Dockerfile
+docker compose up -d    # sobe app + chromadb + vault em background
 ```
 
-Atalhos: `make build`, `make up-dev`, `make up`, `make logs`, `make down`.
+Rebuild e subir de uma vez:
 
-> Use os scripts do projeto — **não** rode `docker-compose up` sem `-d` (bug `watch_events` no compose v1).
+```bash
+docker compose up --build -d
+```
 
-**Fluxo na UI** (http://localhost:8501):
+Logs e parada:
+
+```bash
+docker compose logs -f app   # Ctrl+C só sai dos logs
+docker compose down          # para tudo (-v apaga volumes/Chroma)
+```
+
+Acesse **http://localhost:8501**. O `docker-compose.yml` já monta `./app` no container com hot-reload ao salvar `.py`.
+
+> Sempre use `-d` no `up` — `docker compose up` sem `-d` pode disparar o bug `watch_events` em versões antigas do Compose.
+
+**Atalhos opcionais:** o projeto inclui wrappers em `scripts/` (`docker-build.sh`, `docker-up.sh`, `docker-logs.sh`, `docker-down.sh`) e um `Makefile` (`make build`, `make up`, `make logs`, `make down`) que encapsulam os mesmos comandos com flags úteis (ex.: BuildKit).
+
+**Fluxo na UI:**
 
 1. **Base RAG** — configure embedding e clique em **Ingerir base RAG**
 2. **Analisar** — liberado após ingestão com o mesmo modelo de embedding
@@ -214,7 +226,6 @@ Nenhuma chave é obrigatória para abrir a app — configure na UI ou no `.env` 
 ## 🚧 Limitações conhecidas
 
 - XML (draw.io): extrai rótulos textuais; não substitui análise visual quando há imagem.
-- SVG requer `libcairo2` (incluído no Docker; Windows local pode falhar sem Cairo).
 - Ollama vision só com modelos multimodais (`llava`, etc.).
 - Trocar modelo de embedding exige reingestão na aba **Base RAG**.
 
