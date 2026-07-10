@@ -4,7 +4,7 @@ Este repositório usa configuração Cursor em `.cursor/` para guiar o desenvolv
 
 ## Início rápido
 
-1. Ler `README.md` e `docs/workflow.md` para entender o pipeline.
+1. Ler `README.md`, `docs/architecture.md` e `docs/flow-decisions.md` para entender o pipeline.
 2. Consultar `build_state.json` para decisões arquiteturais e gotchas conhecidos.
 3. Seguir a skill **archguard-development** em `.cursor/skills/archguard-development/SKILL.md`.
 

@@ -87,7 +87,7 @@ Retry compartilhado: `RETRY` em `app/llm/base.py` (3 tentativas, backoff exponen
 - Texto gerado por LLM em PDF precisa escape XML (`&`, `<`, `>`).
 - ntfy: falhas capturadas em `_safe_publish` — nunca abortam análise.
 
-## Ideias futuras (docs/project.md)
+## Ideias futuras (docs/flow-decisions.md §12)
 
 - Mapeamento de custo de mitigação (RAG de preços ou agente MCP/Tavily)
 - Geração Gherkin/BDD a partir do relatório STRIDE

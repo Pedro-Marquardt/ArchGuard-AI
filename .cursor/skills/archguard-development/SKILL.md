@@ -105,6 +105,6 @@ pytest tests/ -v --cov=app --cov-report=term-missing
 
 - Detalhes de convenções, dependências e gotchas: [reference.md](reference.md)
 - Fluxo MVP original: `docs/workflow.md`
-- Visão do produto: `docs/project.md`
+- Arquitetura: `docs/architecture.md` · Decisões de fluxo: `docs/flow-decisions.md`
 - Estado das fases e decisões: `build_state.json`
 
