@@ -241,6 +241,7 @@ just the single worst finding.
 `from_id` and `to_id`. Infer the flows from each component's `connected_to` hints and typical \
 architecture patterns (e.g. actor -> gateway -> compute -> database) when not obvious.
 
+Do NOT return a JSON array. Do NOT return any top-level list.
 You must respond with ONLY a single valid JSON object matching exactly this shape, no markdown \
 code fences, no explanations before or after it:
 {{

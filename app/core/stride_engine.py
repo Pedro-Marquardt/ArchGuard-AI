@@ -520,7 +520,7 @@ def _run_stride_analysis(
     raw = provider.chat(
         system=STRIDE_ANALYSIS_SYSTEM_PROMPT,
         prompt=prompt,
-        temperature=0.2,
+        temperature=0.1,
         max_tokens=_STRIDE_ANALYSIS_MAX_TOKENS,
     )
 
