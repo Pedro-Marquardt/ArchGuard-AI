@@ -529,6 +529,9 @@ def _run_stride_analysis(
     except ValueError as exc:
         raise StrideEngineError(f"LLM STRIDE analysis did not return valid JSON: {exc}") from exc
 
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        parsed = parsed[0]
+
     if not isinstance(parsed, dict):
         raise StrideEngineError("LLM STRIDE analysis JSON was not an object as required.")
     return parsed
