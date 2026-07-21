@@ -35,6 +35,7 @@ relatórios exportáveis (PDF/JSON/Markdown), com alertas opcionais via [ntfy.sh
 - **Diagrama aprimorado:** SVG hardened opcional e Mermaid endurecido para comparação visual.
 - **Dashboard:** Plotly (gauge de risco, STRIDE, severidade, heatmap componente × categoria).
 - **Auditoria de execuções:** PostgreSQL + MinIO (S3) persistem cada análise com três diagramas (`diagrama_oficial`, `diagrama_flow_data`, `diagrama_aprimorado`); aba **Execuções** com histórico, export em lote e **Restaurar sessão** (relatório + diagrama para **Analisar** / **Dashboard**).
+- **API REST (FastAPI):** endpoint paralelo para análise via HTTP (`/api/v1/analyze`) com docs Swagger.
 
 ---
 
@@ -81,6 +82,7 @@ ArchGuard-AI/
 ├── app/
 │   ├── main.py                    # Entrypoint Streamlit (abas + sidebar)
 │   ├── config.py                  # APP_ENV, logging, thresholds, audit/S3 via env
+│   ├── api/                       # FastAPI REST (runner, rotas, dependências, settings)
 │   ├── ui/                        # páginas, sidebar, modais LLM/embedding, mermaid_view
 │   ├── core/                      # stride_engine, detection_fusion, agents/,
 │   │                              # rag_store, rag_ingest, risk_rubric, schemas
@@ -134,6 +136,8 @@ docker compose down          # para tudo (-v apaga volumes/Chroma)
 
 Acesse **http://localhost:8501**. O `docker-compose.yml` já monta `./app` no container com hot-reload ao salvar `.py`.
 
+A API REST sobe junto com a aplicação em **http://localhost:8502** (Swagger em `/docs`).
+
 **Serviços auxiliares:** Chroma `:8000`, Postgres `:5432`, MinIO API `:9000` / console `:9001`, Vault `:8200`.
 
 > Sempre use `-d` no `up` — `docker compose up` sem `-d` pode disparar o bug `watch_events` em versões antigas do Compose.
@@ -168,6 +172,20 @@ ChromaDB (e opcionalmente Vault/Ollama) precisam estar acessíveis — ou suba s
 ```bash
 docker compose up -d chromadb postgres minio vault
 ```
+
+---
+
+## 🔌 API REST (FastAPI)
+
+A API é iniciada automaticamente no primeiro boot da app Streamlit (uma vez por processo) e segue disponível durante a execução da aplicação.
+
+- Swagger UI: `http://localhost:8502/docs`
+- OpenAPI JSON: `http://localhost:8502/openapi.json`
+- Healthcheck: `GET /health`
+- Análise: `POST /api/v1/analyze` (`multipart/form-data`)
+
+`file` é obrigatório. Os demais campos (`provider`, `chat_model`, `vision_model`, `embedding_provider`, etc.)
+são opcionais; quando omitidos, a API usa defaults de variáveis de ambiente.
 
 ---
 
@@ -224,6 +242,7 @@ Ver `.env.example`. Principais grupos:
 | LLM | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, `BEDROCK_REGION` |
 | Locais | `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL` |
 | Chroma | `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_TOKEN` |
+| API REST | `API_HOST`, `API_PORT`, `API_HOST_DISPLAY` |
 | Auditoria | `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` |
 | Diagramas (S3) | `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET_DIAGRAMS`, `S3_REGION` |
 | RAG | `RAG_MIN_RELEVANCE`, `RAG_MAX_CHUNKS`, `RAG_CHUNKS_PER_TYPE` |
