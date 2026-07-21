@@ -7,20 +7,32 @@ from typing import Optional
 import pandas as pd
 import streamlit as st
 
-from ..core.image_loader import CairoNotAvailableError, SUPPORTED_EXTENSIONS, UnsupportedFileError
-from ..core.rag_ingest import rag_store_for_embedding
-from ..core.rag_store import RagStoreError, embed_fn_from_provider, local_embedding_function
-from ..core.schemas import StrideReport
+from ..audit import save_execution
+from ..core.image_loader import (
+    SUPPORTED_EXTENSIONS,
+    CairoNotAvailableError,
+    UnsupportedFileError,
+)
 from ..core.mermaid_generator import normalize_mermaid_source
-from ..core.stride_engine import StrideEngineError, generate_improved_mermaid_diagram, run_pipeline
+from ..core.rag_ingest import rag_store_for_embedding
+from ..core.rag_store import (
+    RagStoreError,
+    embed_fn_from_provider,
+    local_embedding_function,
+)
+from ..core.schemas import StrideReport
+from ..core.stride_engine import (
+    StrideEngineError,
+    generate_improved_mermaid_diagram,
+    run_pipeline,
+)
 from ..core.vision_detector import YoloDetector
 from ..llm.base import LLMProvider
 from ..llm.factory import get_provider
 from ..notifications.ntfy_client import notify_report
-from ..audit import save_execution
-from .provider_config_common import resolve_cloud_credential
 from .dialog_utils import dismiss_embedding_dialog
 from .mermaid_view import render_mermaid
+from .provider_config_common import resolve_cloud_credential
 from .sidebar import SidebarConfig
 from .theme import severity_badge_html
 
