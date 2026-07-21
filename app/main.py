@@ -5,7 +5,6 @@ in the main area; sidebar holds configuration only.
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -23,6 +22,11 @@ from app.config import configure_logging  # noqa: E402
 configure_logging()
 
 from loguru import logger  # noqa: E402
+
+# Start the REST API server once per process (daemon thread).
+from app.api._runner import ensure_started as _ensure_api_started  # noqa: E402
+
+_ensure_api_started()
 
 from app.audit import init_db  # noqa: E402
 from app.config import audit_enabled  # noqa: E402
@@ -69,6 +73,3 @@ with tab_dashboard:
 
 with tab_executions:
     page_executions.render()
-
-st.sidebar.divider()
-st.sidebar.caption("ArchGuard-AI v2.1.0 — FIAP Software Security Hackathon 2026")
