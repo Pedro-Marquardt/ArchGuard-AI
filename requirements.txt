@@ -27,6 +27,9 @@ httpx==0.27.2              # pinned: httpx>=0.28 dropped the 'proxies' kwarg tha
 chromadb==0.6.3
 # sentence-transformers depends on torch; Docker pre-installs CPU-only torch (see Dockerfile)
 sentence-transformers==3.1.1
+# xls parsing for RAG ingestion
+openpyxl==3.1.5
+xlrd==2.0.1
 
 # === Reports ===
 reportlab==4.2.2

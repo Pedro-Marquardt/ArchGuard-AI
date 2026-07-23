@@ -240,6 +240,9 @@ just the single worst finding.
 6. `data_flows` must use only real component ids from the list you are given, both as \
 `from_id` and `to_id`. Infer the flows from each component's `connected_to` hints and typical \
 architecture patterns (e.g. actor -> gateway -> compute -> database) when not obvious.
+7. Cost estimation is CONDITIONAL: only include cost estimates when the provided RAG context \
+explicitly contains cloud pricing/catalog data (AWS/Azure/GCP). If such pricing context is \
+absent, do not add any cost section, monetary values, or cost assumptions.
 
 You must respond with ONLY a single valid JSON object matching exactly this shape, no markdown \
 code fences, no explanations before or after it:
@@ -272,7 +275,7 @@ code fences, no explanations before or after it:
   "overall_risk_score": 0.0,
   "executive_summary": "<2-4 sentence non-technical summary for stakeholders>",
   "critical_findings": ["<string>", "..."],
-  "priority_actions": ["<string>", "..."]
+    "priority_actions": ["<string>", "..."]
 }}"""
 
 
@@ -313,10 +316,40 @@ def build_stride_analysis_prompt(
 
     hint_line = f"Context hint: {diagram_summary_hint}\n\n" if diagram_summary_hint else ""
 
+    rag_text = "\n".join(rag_context).lower() if rag_context else ""
+    has_cost_catalog_context = any(
+        token in rag_text
+        for token in (
+            "cloud_cost",
+            "finops",
+            "custo",
+            "cost",
+            "pricing",
+            "aws",
+            "azure",
+            "gcp",
+        )
+    )
+
+    if has_cost_catalog_context:
+        cost_instruction = (
+            "COST MODE: The RAG context contains cloud provider pricing/catalog information. "
+            "For each relevant item in `priority_actions`, append a concise estimated monthly "
+            "cost impact (or implementation range) with currency and assumptions, grounded in "
+            "the provided RAG context. If exact pricing is not available for an item, clearly "
+            "mark it as an approximate estimate.\n\n"
+        )
+    else:
+        cost_instruction = (
+            "COST MODE: No pricing/catalog context is available from RAG. Do NOT include any "
+            "cost estimate section or monetary values in the output.\n\n"
+        )
+
     return (
         f"{hint_line}"
         f"Detected architecture components:\n{components_block}\n\n"
         f"STRIDE knowledge-base context (authoritative reference material):\n{rag_block}\n\n"
+        f"{cost_instruction}"
         "Perform a complete STRIDE threat model of this architecture using the components "
         "and context above. Follow the JSON response shape specified in the system prompt exactly."
     )
@@ -401,6 +434,19 @@ def build_rag_queries(components: list[dict]) -> list[RagQuerySpec]:
                 ),
             )
         )
+
+    queries.append(
+        RagQuerySpec(
+            label="cost_catalog",
+            text=(
+                "Cloud cost catalog for AWS, Azure and GCP services related to"
+                " security hardening actions (WAF, API gateway, KMS/encryption,"
+                " logging/SIEM, IAM hardening, backup, network segmentation and"
+                " managed databases/compute). Return pricing signals that support"
+                " approximate monthly cost impact estimates for remediation plans."
+            ),
+        )
+    )
 
     return queries
 

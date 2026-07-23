@@ -2,18 +2,19 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import streamlit as st
 
 from ..core.rag_ingest import run_rag_ingest
-from ..core.rag_store import RagStoreError
+from ..core.rag_store import SUPPORTED_RAG_EXTENSIONS, RagStoreError
 from ..llm.model_catalog import EMBEDDING_PROVIDER_CHOICES, EMBEDDING_PROVIDER_LABELS
+from .dialog_utils import dismiss_embedding_dialog
 from .embedding_dialog import (
     ensure_embedding_model_default,
     open_embedding_dialog,
     read_embedding_config,
 )
-from .dialog_utils import dismiss_embedding_dialog
 from .provider_config_common import (
     get_vault_cloud_presence,
     render_credential_status,
@@ -23,6 +24,21 @@ from .rag_status import get_rag_status_summary
 from .sidebar import SidebarConfig
 
 _EMB_LABEL_TO_PROVIDER = {v: k for k, v in EMBEDDING_PROVIDER_LABELS.items()}
+
+
+def _count_rag_source_docs(source: str) -> int:
+    path = Path(source)
+    if not path.is_dir():
+        return 0
+    return len(
+        [
+            f
+            for f in path.iterdir()
+            if f.is_file()
+            and f.suffix.lower() in SUPPORTED_RAG_EXTENSIONS
+            and f.name.lower() != "readme.md"
+        ]
+    )
 
 
 def _current_embedding_provider() -> str:
@@ -86,7 +102,10 @@ def _render_ingest_setup(config: SidebarConfig) -> None:
         st.error(f"ChromaDB: {status['message']}")
 
     source = os.environ.get("RAG_SOURCE", "RAG")
-    st.caption(f"Corpus: `{source}` (12 artigos STRIDE, exceto README.md)")
+    doc_count = _count_rag_source_docs(source)
+    st.caption(
+        f"Corpus: `{source}` ({doc_count} arquivo(s) .md/.xlsx/.xls, exceto README.md)"
+    )
 
     if st.button("Ingerir base RAG", type="primary", key="rag_ingest_button"):
         with st.spinner("Ingerindo artigos no ChromaDB (pode demorar na primeira vez)..."):

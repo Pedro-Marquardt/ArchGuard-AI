@@ -16,6 +16,7 @@ works, so the same store works whether embeddings come from OpenAI, a local
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -38,9 +39,11 @@ MAX_COLLECTION_NAME_LEN = 512
 META_EMBEDDING_PROVIDER = "embedding_provider"
 META_EMBEDDING_MODEL = "embedding_model"
 META_INGESTED_AT = "ingested_at"
+META_SOURCE_SIGNATURE = "source_signature"
 META_HNSW_SPACE = "hnsw:space"
 MAX_CHUNK_CHARS = 6000
 MIN_CHUNK_CHARS = 100
+SUPPORTED_RAG_EXTENSIONS = (".md", ".xlsx", ".xls")
 
 # A chunk of text in -> one embedding vector out, per input string.
 EmbedFn = Callable[[list[str]], list[list[float]]]
@@ -108,6 +111,8 @@ _PER_TYPE_DOMAIN_HINT: dict[str, str] = {
 
 def _where_for_rag_query(label: str) -> Optional[dict]:
     """Optional Chroma metadata filter for per-type queries."""
+    if label == "cost_catalog":
+        return {"primary_domain": "cloud_cost"}
     if not label.startswith("per_type:"):
         return None
     comp_type = label.split(":", 1)[1]
@@ -370,6 +375,175 @@ def chunk_markdown_document(filepath: Path) -> list[dict]:
     return chunks
 
 
+def _stable_doc_key(filepath: Path) -> str:
+    """Deterministic short key for non-markdown chunk ids."""
+    return hashlib.md5(filepath.name.encode("utf-8")).hexdigest()[:10]
+
+
+def _list_supported_rag_files(folder: Path) -> list[Path]:
+    return sorted(
+        f
+        for f in folder.iterdir()
+        if f.is_file()
+        and f.suffix.lower() in SUPPORTED_RAG_EXTENSIONS
+        and f.name.lower() != "readme.md"
+    )
+
+
+def _sheet_rows_to_chunks(
+    *,
+    filepath: Path,
+    sheet_name: str,
+    rows: list[str],
+    sheet_idx: int,
+    provider_hint: str,
+) -> list[dict]:
+    """Pack spreadsheet row lines into bounded text chunks for embeddings."""
+    if not rows:
+        return []
+
+    title = f"Tabela de custos - {filepath.stem}"
+    doc_key = _stable_doc_key(filepath)
+    chunks: list[dict] = []
+    current: list[str] = []
+    current_len = 0
+    part_idx = 0
+
+    for line in rows:
+        line_len = len(line) + 1
+        if current and (current_len + line_len) > MAX_CHUNK_CHARS:
+            block = "\n".join(current).strip()
+            if len(block) >= MIN_CHUNK_CHARS:
+                chunks.append(
+                    {
+                        "id": f"sheet_{doc_key}_s{sheet_idx:02d}_p{part_idx:02d}",
+                        "text": (
+                            f"# {title}\n"
+                            f"## Aba: {sheet_name}\n"
+                            "### Registros normalizados\n"
+                            f"{block}"
+                        ),
+                        "metadata": {
+                            "source_file": filepath.name,
+                            "title": title,
+                            "section_title": f"sheet:{sheet_name}",
+                            "subsection_title": "",
+                            "section_index": sheet_idx,
+                            "doc_id": doc_key,
+                            "primary_domain": "cloud_cost",
+                            "domains": "cloud_cost,cloud,finops",
+                            "stride_categories": "",
+                            "component_types": "gateway,compute,database,storage,message_bus",
+                            "provider_hint": provider_hint,
+                        },
+                    }
+                )
+                part_idx += 1
+            current = []
+            current_len = 0
+
+        current.append(line)
+        current_len += line_len
+
+    if current:
+        block = "\n".join(current).strip()
+        if len(block) >= MIN_CHUNK_CHARS:
+            chunks.append(
+                {
+                    "id": f"sheet_{doc_key}_s{sheet_idx:02d}_p{part_idx:02d}",
+                    "text": (
+                        f"# {title}\n"
+                        f"## Aba: {sheet_name}\n"
+                        "### Registros normalizados\n"
+                        f"{block}"
+                    ),
+                    "metadata": {
+                        "source_file": filepath.name,
+                        "title": title,
+                        "section_title": f"sheet:{sheet_name}",
+                        "subsection_title": "",
+                        "section_index": sheet_idx,
+                        "doc_id": doc_key,
+                        "primary_domain": "cloud_cost",
+                        "domains": "cloud_cost,cloud,finops",
+                        "stride_categories": "",
+                        "component_types": "gateway,compute,database,storage,message_bus",
+                        "provider_hint": provider_hint,
+                    },
+                }
+            )
+
+    return chunks
+
+
+def chunk_spreadsheet_document(filepath: Path) -> list[dict]:
+    """Chunk XLS/XLSX cost catalogs into normalized text blocks.
+
+    Each row is normalized as a `coluna=valor` line so embeddings can retrieve
+    cloud-provider pricing facts as plain text context for STRIDE action plans.
+    """
+    try:
+        import pandas as pd
+    except Exception as exc:  # noqa: BLE001
+        raise RagStoreError(
+            "Leitura de planilhas requer pandas com engine de Excel instalada (openpyxl/xlrd)."
+        ) from exc
+
+    provider_hint = "unknown"
+    lowered_name = filepath.name.lower()
+    if "aws" in lowered_name:
+        provider_hint = "aws"
+    elif "azure" in lowered_name:
+        provider_hint = "azure"
+    elif "gcp" in lowered_name or "google" in lowered_name:
+        provider_hint = "gcp"
+
+    chunks: list[dict] = []
+
+    try:
+        workbook = pd.ExcelFile(filepath)
+        sheet_names = workbook.sheet_names
+    except Exception as exc:  # noqa: BLE001
+        raise RagStoreError(f"Falha ao abrir planilha '{filepath.name}': {exc}") from exc
+
+    for sheet_idx, sheet_name in enumerate(sheet_names, start=1):
+        try:
+            df = workbook.parse(sheet_name=sheet_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Falha ao ler aba '{sheet_name}' de '{filepath.name}': {exc}")
+            continue
+
+        # Drop fully empty rows/columns and normalize as strings.
+        df = df.dropna(axis=0, how="all").dropna(axis=1, how="all")
+        if df.empty:
+            continue
+        df = df.fillna("").astype(str)
+
+        columns = [str(col).strip() for col in df.columns]
+        row_lines: list[str] = []
+        for row_number, (_, row) in enumerate(df.iterrows(), start=1):
+            cells: list[str] = []
+            for col_name, raw_val in zip(columns, row.tolist()):
+                val = str(raw_val).strip()
+                if not val:
+                    continue
+                cells.append(f"{col_name}={val}")
+            if cells:
+                row_lines.append(f"linha={row_number} | " + " | ".join(cells))
+
+        chunks.extend(
+            _sheet_rows_to_chunks(
+                filepath=filepath,
+                sheet_name=sheet_name,
+                rows=row_lines,
+                sheet_idx=sheet_idx,
+                provider_hint=provider_hint,
+            )
+        )
+
+    return chunks
+
+
 def _sanitize_metadata(metadata: dict) -> dict:
     """ChromaDB metadata values must be str/int/float/bool (no None)."""
     return {k: ("" if v is None else v) for k, v in metadata.items()}
@@ -446,7 +620,12 @@ class RagStore:
         """Merge fields into collection metadata (Chroma requires str values)."""
         if self.collection is None:
             raise RagStoreError(f"Collection '{self.collection_name}' does not exist.")
-        allowed = {META_EMBEDDING_PROVIDER, META_EMBEDDING_MODEL, META_INGESTED_AT}
+        allowed = {
+            META_EMBEDDING_PROVIDER,
+            META_EMBEDDING_MODEL,
+            META_INGESTED_AT,
+            META_SOURCE_SIGNATURE,
+        }
         patch = {k: str(v) for k, v in fields.items() if k in allowed}
         if not patch:
             return
@@ -470,7 +649,7 @@ class RagStore:
         return self.collection.count()
 
     def ingest_markdown_files(self, folder: str | Path, embed_fn: EmbedFn, batch_size: int = 32) -> int:
-        """Chunk and upsert every ``*.md`` file in `folder` (except README.md).
+        """Chunk and upsert every supported RAG file in `folder`.
 
         Idempotent: chunk ids are deterministic, so re-running this on the
         same corpus upserts (overwrites) rather than duplicating rows.
@@ -482,12 +661,15 @@ class RagStore:
         if not folder.is_dir():
             raise RagStoreError(f"RAG source folder not found: {folder}")
 
-        md_files = sorted(f for f in folder.glob("*.md") if f.name.lower() != "readme.md")
+        source_files = _list_supported_rag_files(folder)
         all_chunks: list[dict] = []
-        for md_file in md_files:
-            file_chunks = chunk_markdown_document(md_file)
+        for source_file in source_files:
+            if source_file.suffix.lower() == ".md":
+                file_chunks = chunk_markdown_document(source_file)
+            else:
+                file_chunks = chunk_spreadsheet_document(source_file)
             all_chunks.extend(file_chunks)
-            logger.info(f"Chunked '{md_file.name}' -> {len(file_chunks)} chunk(s).")
+            logger.info(f"Chunked '{source_file.name}' -> {len(file_chunks)} chunk(s).")
 
         for i in range(0, len(all_chunks), batch_size):
             batch = all_chunks[i : i + batch_size]
@@ -499,7 +681,9 @@ class RagStore:
                 metadatas=[_sanitize_metadata(c["metadata"]) for c in batch],
             )
 
-        logger.info(f"Upserted {len(all_chunks)} chunk(s) from {len(md_files)} file(s) into '{self.collection_name}'.")
+        logger.info(
+            f"Upserted {len(all_chunks)} chunk(s) from {len(source_files)} file(s) into '{self.collection_name}'."
+        )
         return len(all_chunks)
 
     def query(

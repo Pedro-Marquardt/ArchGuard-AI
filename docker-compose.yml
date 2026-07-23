@@ -107,6 +107,40 @@ services:
     entrypoint: ["/bin/sh", "/vault-init.sh"]
     restart: "no"
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: archguard-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: archguard-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        ollama pull llava:latest
+        ollama pull nomic-embed-text:latest
+        ollama pull llama3.1:latest
+        ollama list
+    restart: "no"
+
   app:
     build:
       context: .
@@ -125,6 +159,7 @@ services:
       - CHROMA_PORT=8000
       - CHROMA_TOKEN=${CHROMA_TOKEN:-}
       - YOLO_MODEL_PATH=/app/models/archguard-v1.onnx
+      - OLLAMA_BASE_URL=http://ollama:11434
       - VAULT_ADDR=http://vault:8200
       - VAULT_TOKEN=${VAULT_DEV_ROOT_TOKEN:-dev-root-token}
       - SECRETS_BACKEND=auto
@@ -143,6 +178,10 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      ollama:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
     volumes:
       # Hot-reload: código em ./app no host substitui o da imagem (sem rebuild por .py)
       - ./app:/app/app
@@ -164,3 +203,4 @@ volumes:
   chromadb_data:
   postgres_data:
   minio_data:
+  ollama_data:

@@ -1,6 +1,7 @@
 """Shared RAG ingestion logic for UI and CLI."""
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ from .rag_store import (
     META_EMBEDDING_MODEL,
     META_EMBEDDING_PROVIDER,
     META_INGESTED_AT,
+    META_SOURCE_SIGNATURE,
+    SUPPORTED_RAG_EXTENSIONS,
     EmbedFn,
     RagStore,
     RagStoreError,
@@ -143,6 +146,21 @@ def build_embed_fn_for_config(emb_cfg: dict) -> EmbedFn:
     return embed_fn_from_provider(llm_provider, local_model_name=emb_cfg["embedding_model"])
 
 
+def _build_source_signature(folder: Path) -> str:
+    """Stable signature of supported RAG files to detect corpus changes."""
+    files = [
+        f
+        for f in folder.iterdir()
+        if f.is_file()
+        and f.suffix.lower() in SUPPORTED_RAG_EXTENSIONS
+        and f.name.lower() != "readme.md"
+    ]
+    payload = "|".join(
+        f"{f.name}:{f.stat().st_size}:{int(f.stat().st_mtime_ns)}" for f in sorted(files)
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def run_rag_ingest(
     *,
     emb_cfg: dict,
@@ -153,7 +171,7 @@ def run_rag_ingest(
     batch_size: int = 32,
     force: bool = False,
 ) -> IngestResult:
-    """Ingest markdown corpus into ChromaDB using the configured embedding model."""
+    """Ingest markdown + spreadsheet corpus into ChromaDB."""
     folder = source_dir or default_rag_source_dir()
     if not folder.is_dir():
         raise RagStoreError(f"Pasta RAG não encontrada: {folder}")
@@ -174,11 +192,26 @@ def run_rag_ingest(
     else:
         store = rag_store_for_embedding(provider, model, create_if_missing=True)
 
-    doc_count = len([f for f in folder.glob("*.md") if f.name.lower() != "readme.md"])
+    doc_count = len(
+        [
+            f
+            for f in folder.iterdir()
+            if f.is_file()
+            and f.suffix.lower() in SUPPORTED_RAG_EXTENSIONS
+            and f.name.lower() != "readme.md"
+        ]
+    )
     if doc_count == 0:
-        raise RagStoreError(f"Nenhum arquivo .md em '{folder}' (exceto README.md).")
+        exts = ", ".join(SUPPORTED_RAG_EXTENSIONS)
+        raise RagStoreError(
+            f"Nenhum arquivo RAG suportado ({exts}) em '{folder}' (exceto README.md)."
+        )
 
-    if not force and store.is_indexed_for(provider, model):
+    current_signature = _build_source_signature(folder)
+    index_meta = store.get_index_metadata()
+    indexed_signature = str(index_meta.get(META_SOURCE_SIGNATURE) or "")
+
+    if not force and store.is_indexed_for(provider, model) and indexed_signature == current_signature:
         total = store.count()
         logger.info(
             f"RAG ingest skipped: collection '{coll_name}' already has {total} chunk(s) "
@@ -201,6 +234,7 @@ def run_rag_ingest(
             META_EMBEDDING_PROVIDER: provider,
             META_EMBEDDING_MODEL: model,
             META_INGESTED_AT: datetime.now(timezone.utc).isoformat(),
+            META_SOURCE_SIGNATURE: current_signature,
         }
     )
 
