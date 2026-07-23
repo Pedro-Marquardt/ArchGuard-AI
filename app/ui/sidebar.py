@@ -9,6 +9,7 @@ import streamlit as st
 
 from ..llm.factory import SUPPORTED_PROVIDERS
 from ..llm.model_catalog import EMBEDDING_PROVIDER_LABELS, LLM_PROVIDER_LABELS
+from .api_status import render_api_status_sidebar
 from .dialog_utils import dismiss_llm_dialog
 from .embedding_dialog import EmbeddingMode, read_embedding_config
 from .llm_provider_dialog import (
@@ -209,6 +210,11 @@ def render_sidebar() -> SidebarConfig:
         ntfy_topic=ntfy_topic,
         ntfy_mode=ntfy_mode,
     )
+
+    render_api_status_sidebar()
+    
+    st.sidebar.caption("ArchGuard-AI v2.1.0 — FIAP Software Security Hackathon 2026")
+
     return config
 
 

@@ -54,7 +54,7 @@ def _expander_title(summary: ExecutionSummary) -> str:
     ts = summary.generated_at.strftime("%Y-%m-%d %H:%M")
     return (
         f"{ts} · {summary.filename} · risco {summary.overall_risk_score:.1f} "
-        f"({summary.risk_band}) · {summary.llm_provider}"
+        f"({summary.risk_band}) · {summary.llm_provider} · {summary.execution_source}"
     )
 
 
@@ -198,6 +198,7 @@ def render() -> None:
             st.caption(
                 f"`{summary.analysis_id}` · embedding: "
                 f"`{summary.embedding_provider}` / `{summary.embedding_model}` · "
+                f"origem: `{summary.execution_source}` · "
                 f"conf. detecção: {summary.detection_confidence_avg * 100:.0f}%"
             )
 

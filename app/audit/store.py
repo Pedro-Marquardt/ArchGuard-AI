@@ -39,6 +39,7 @@ class ExecutionSummary:
     analysis_id: str
     generated_at: datetime
     filename: str
+    execution_source: str
     llm_provider: str
     embedding_provider: str
     embedding_model: str
@@ -79,6 +80,12 @@ def _migrate_schema(engine: Engine) -> None:
         with engine.connect() as conn:
             conn.execute(
                 text("ALTER TABLE executions ADD COLUMN IF NOT EXISTS diagrams_s3 JSONB")
+            )
+            conn.execute(
+                text(
+                    "ALTER TABLE executions "
+                    "ADD COLUMN IF NOT EXISTS execution_source VARCHAR(32) NOT NULL DEFAULT 'unknown'"
+                )
             )
             conn.commit()
     except SQLAlchemyError as exc:
@@ -146,6 +153,7 @@ def _to_summary(row: Execution) -> ExecutionSummary:
         analysis_id=row.analysis_id,
         generated_at=row.generated_at,
         filename=row.filename,
+        execution_source=row.execution_source,
         llm_provider=row.llm_provider,
         embedding_provider=row.embedding_provider,
         embedding_model=row.embedding_model,
@@ -165,6 +173,7 @@ def _to_summary(row: Execution) -> ExecutionSummary:
 def save_execution(
     report: StrideReport,
     *,
+    execution_source: str = "unknown",
     llm_provider: str,
     embedding_provider: str,
     embedding_model: str,
@@ -193,6 +202,7 @@ def save_execution(
         analysis_id=report.analysis_id,
         generated_at=report.generated_at,
         filename=diagram_filename or "diagram",
+        execution_source=(execution_source or "unknown").strip().lower(),
         llm_provider=llm_provider,
         embedding_provider=embedding_provider,
         embedding_model=embedding_model,
@@ -326,6 +336,7 @@ def export_executions_csv(summaries: list[ExecutionSummary]) -> bytes:
             "analysis_id",
             "generated_at",
             "filename",
+            "execution_source",
             "llm_provider",
             "embedding_provider",
             "embedding_model",
@@ -346,6 +357,7 @@ def export_executions_csv(summaries: list[ExecutionSummary]) -> bytes:
                 "analysis_id": s.analysis_id,
                 "generated_at": s.generated_at.isoformat(),
                 "filename": s.filename,
+                "execution_source": s.execution_source,
                 "llm_provider": s.llm_provider,
                 "embedding_provider": s.embedding_provider,
                 "embedding_model": s.embedding_model,

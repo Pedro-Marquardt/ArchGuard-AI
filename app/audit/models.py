@@ -26,6 +26,7 @@ class Execution(Base):
     analysis_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    execution_source: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
     llm_provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     embedding_provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     embedding_model: Mapped[str] = mapped_column(String(256), nullable=False, default="")

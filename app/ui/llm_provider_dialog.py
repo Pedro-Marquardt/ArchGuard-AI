@@ -6,7 +6,11 @@ from typing import Mapping, Optional
 
 import streamlit as st
 
-from ..llm.model_catalog import LLM_PROVIDER_LABELS, get_default_model, get_model_choices
+from ..llm.model_catalog import (
+    LLM_PROVIDER_LABELS,
+    get_default_model,
+    get_model_choices,
+)
 from .dialog_utils import (
     dismiss_embedding_dialog,
     dismiss_llm_dialog,
@@ -19,6 +23,7 @@ from .provider_config_common import (
     render_vault_block,
     resolve_cloud_credential,
 )
+
 
 def _dismiss_llm_dialog() -> None:
     dismiss_llm_dialog()
@@ -39,6 +44,17 @@ def _select_model(provider: str, key: str) -> str:
         st.session_state[key] = default if default in choices else choices[0]
     index = choices.index(st.session_state[key])
     return st.selectbox("Modelo", options=choices, index=index, key=key)
+
+
+def _select_vision_model(provider: str, key: str) -> str:
+    choices = list(get_model_choices(provider, "vision"))
+    default = get_default_model(provider, "vision")
+    if not choices:
+        return default
+    if key not in st.session_state or st.session_state[key] not in choices:
+        st.session_state[key] = default if default in choices else choices[0]
+    index = choices.index(st.session_state[key])
+    return st.selectbox("Modelo de visão (imagens)", options=choices, index=index, key=key)
 
 
 def _default_host(provider: str) -> str:
@@ -67,6 +83,7 @@ def _render_local_llm_body(provider: str) -> None:
     st.text_input("Host (base URL)", key=host_key)
     st.text_input("API key (opcional)", type="password", key=f"llm_{provider}_api_key")
     _select_model(provider, f"llm_{provider}_model")
+    _select_vision_model(provider, f"llm_{provider}_vision_model")
 
 
 def _render_llm_connection_test(provider: str) -> None:
@@ -160,6 +177,12 @@ def read_llm_config(provider: str, state: Mapping[str, object] | None = None) ->
         else:
             secret_source, secret_ref = "manual", None
 
+    if provider in LOCAL_PROVIDERS:
+        raw_vision = s.get(f"llm_{provider}_vision_model", get_default_model(provider, "vision"))
+        vision_model_str = str(raw_vision)
+    else:
+        vision_model_str = model_str
+
     return {
         "api_key": api_key,
         "base_url": base_url,
@@ -167,7 +190,7 @@ def read_llm_config(provider: str, state: Mapping[str, object] | None = None) ->
         "secret_ref": secret_ref,
         "aws_region": aws_region,
         "llm_chat_model": model_str,
-        "llm_vision_model": model_str,
+        "llm_vision_model": vision_model_str,
     }
 
 
