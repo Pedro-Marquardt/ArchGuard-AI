@@ -285,6 +285,7 @@ def _execute_pipeline(
             st.session_state["last_upload_name"] = filename
             save_execution(
                 report,
+                execution_source="streamlit",
                 llm_provider=config.provider_name,
                 embedding_provider=config.embedding_provider_name,
                 embedding_model=config.embedding_model,

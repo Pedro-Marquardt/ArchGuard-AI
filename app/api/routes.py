@@ -4,8 +4,10 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from loguru import logger
 
+from ..audit import save_execution
 from ..core.schemas import StrideReport
 from ..core.stride_engine import StrideEngineError, run_pipeline
 from ..core.vision_detector import YoloDetector
@@ -129,7 +131,7 @@ async def analyze_diagram(
     )
 
     try:
-        return run_pipeline(
+        report = run_pipeline(
             file_bytes=diagram.content,
             filename=diagram.filename,
             provider=llm,
@@ -138,5 +140,23 @@ async def analyze_diagram(
             embed_fn=embed_fn,
             conf_threshold=settings.yolo_confidence_threshold,
         )
+
+        # Mirror Streamlit behavior: successful analyses are persisted in audit
+        # history when DATABASE_URL is configured and storage backends are up.
+        try:
+            await run_in_threadpool(
+                save_execution,
+                report,
+                execution_source="api",
+                llm_provider=prov_name,
+                embedding_provider=emb_prov,
+                embedding_model=emb_model,
+                diagram_bytes=diagram.content,
+                diagram_filename=diagram.filename,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"API analysis saved report but could not persist audit history: {exc}")
+
+        return report
     except StrideEngineError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
