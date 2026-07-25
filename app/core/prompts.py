@@ -243,6 +243,8 @@ architecture patterns (e.g. actor -> gateway -> compute -> database) when not ob
 7. Cost estimation is CONDITIONAL: only include cost estimates when the provided RAG context \
 explicitly contains cloud pricing/catalog data (AWS/Azure/GCP). If such pricing context is \
 absent, do not add any cost section, monetary values, or cost assumptions.
+8. When cost estimation is present, provide 3 provider options (AWS, Azure, GCP) per vulnerability \
+and also a global aggregated estimate by provider.
 
 You must respond with ONLY a single valid JSON object matching exactly this shape, no markdown \
 code fences, no explanations before or after it:
@@ -266,12 +268,14 @@ code fences, no explanations before or after it:
       "affected_component_id": "<component id from the list you were given>",
       "attack_vector": "<string>",
       "impact": "<string>",
-      "countermeasures": ["<string>", "<string>", "<string>", "..."],
+    "countermeasures": ["<string>", "<string>", "<string>", "..."],
+    "improvement_cost_estimate_by_provider": {{"AWS": "<string>", "Azure": "<string>", "GCP": "<string>"}},
       "cve_references": ["<string>", "..."],
       "cwe_references": ["<string>", "..."],
       "implementation_priority": 1
     }}
   ],
+    "improvement_cost_total_estimate_by_provider": {{"AWS": "<string>", "Azure": "<string>", "GCP": "<string>"}},
   "overall_risk_score": 0.0,
   "executive_summary": "<2-4 sentence non-technical summary for stakeholders>",
   "critical_findings": ["<string>", "..."],
@@ -334,10 +338,12 @@ def build_stride_analysis_prompt(
     if has_cost_catalog_context:
         cost_instruction = (
             "COST MODE: The RAG context contains cloud provider pricing/catalog information. "
-            "For each relevant item in `priority_actions`, append a concise estimated monthly "
-            "cost impact (or implementation range) with currency and assumptions, grounded in "
-            "the provided RAG context. If exact pricing is not available for an item, clearly "
-            "mark it as an approximate estimate.\n\n"
+            "For each vulnerability, include `improvement_cost_estimate_by_provider` with 3 "
+            "options (AWS, Azure, GCP), each one with concise monthly estimate range, currency "
+            "and assumptions grounded in the provided RAG context. Also include "
+            "`improvement_cost_total_estimate_by_provider` with the global aggregated monthly "
+            "estimate range for each provider. If exact pricing is not available for an item, "
+            "clearly mark it as an approximate estimate.\n\n"
         )
     else:
         cost_instruction = (

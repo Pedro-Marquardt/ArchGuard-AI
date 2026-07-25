@@ -62,6 +62,15 @@ _Nenhum componente foi detectado._
 {% for cm in v.countermeasures %}
   - {{ cm }}
 {% endfor %}
+{% if v.improvement_cost_estimate_by_provider %}- **Estimativa de custo da melhoria por provedor:**
+{% if v.improvement_cost_estimate_by_provider.get("AWS") %}  - **AWS:** {{ v.improvement_cost_estimate_by_provider.get("AWS") }}
+{% endif %}
+{% if v.improvement_cost_estimate_by_provider.get("Azure") %}  - **Azure:** {{ v.improvement_cost_estimate_by_provider.get("Azure") }}
+{% endif %}
+{% if v.improvement_cost_estimate_by_provider.get("GCP") %}  - **GCP:** {{ v.improvement_cost_estimate_by_provider.get("GCP") }}
+{% endif %}
+{% elif v.improvement_cost_estimate %}- **Estimativa de custo da melhoria:** {{ v.improvement_cost_estimate }}
+{% endif %}
 {% if v.cve_references %}- **Referências CVE:** {{ v.cve_references|join(", ") }}
 {% endif %}
 {% if v.cwe_references %}- **Referências CWE:** {{ v.cwe_references|join(", ") }}
@@ -72,6 +81,23 @@ _Nenhum componente foi detectado._
 {% endfor %}
 {% if not report.vulnerabilities %}
 _Nenhuma vulnerabilidade foi identificada._
+{% endif %}
+
+{% if report.improvement_cost_total_estimate_by_provider or report.improvement_cost_total_estimate %}
+## Custo estimado de melhoria da arquitetura a partir das vulnerabilidades identificadas
+
+As faixas abaixo consolidam o esforço mensal estimado para tratar as vulnerabilidades identificadas, com três opções por provedor de nuvem para apoiar decisões de priorização e orçamento.
+
+{% if report.improvement_cost_total_estimate_by_provider %}
+{% if report.improvement_cost_total_estimate_by_provider.get("AWS") %}- **AWS:** {{ report.improvement_cost_total_estimate_by_provider.get("AWS") }}
+{% endif %}
+{% if report.improvement_cost_total_estimate_by_provider.get("Azure") %}- **Azure:** {{ report.improvement_cost_total_estimate_by_provider.get("Azure") }}
+{% endif %}
+{% if report.improvement_cost_total_estimate_by_provider.get("GCP") %}- **GCP:** {{ report.improvement_cost_total_estimate_by_provider.get("GCP") }}
+{% endif %}
+{% else %}
+{{ report.improvement_cost_total_estimate }}
+{% endif %}
 {% endif %}
 
 ## Plano de Ação Priorizado

@@ -18,7 +18,12 @@ from .prompts import (
     build_component_detection_prompt,
     build_text_component_extraction_prompt,
 )
-from .schemas import ArchitectureComponent, ComponentType, DetectionFusionMeta, DetectionSource
+from .schemas import (
+    ArchitectureComponent,
+    ComponentType,
+    DetectionFusionMeta,
+    DetectionSource,
+)
 from .vision_detector import YoloDetector
 
 _LLM_COMPONENT_CONFIDENCE = 0.75
@@ -211,8 +216,8 @@ def run_detection_fusion(
             vision_mode = "complement"
             try:
                 vision_components = _vision_detect(
-                    diagram,
-                    provider,
+                    diagram=diagram,
+                    provider=provider,
                     complement_locked=locked,
                     missing_types=missing,
                 )
@@ -220,27 +225,27 @@ def run_detection_fusion(
                 if not vision_components and missing:
                     logger.info("Vision complement returned empty; retrying full detection once.")
                     vision_mode = "full"
-                    vision_components = _vision_detect(diagram, provider, full=True)
+                    vision_components = _vision_detect(diagram=diagram, provider=provider, full=True)
                     vision_components = _dedupe_vision_against_yolo(yolo_components, vision_components)
             except (ValueError, DetectionFusionError) as exc:
                 logger.warning(f"Vision complement failed ({exc}); falling back to full vision.")
                 vision_mode = "full"
-                vision_components = _vision_detect(diagram, provider, full=True)
+                vision_components = _vision_detect(diagram=diagram, provider=provider, full=True)
         elif not yolo_components:
             vision_mode = "full"
-            vision_components = _vision_detect(diagram, provider, full=True)
+            vision_components = _vision_detect(diagram=diagram, provider=provider, full=True)
         elif missing:
             vision_mode = "complement"
             vision_components = _vision_detect(
-                diagram,
-                provider,
+                diagram=diagram,
+                provider=provider,
                 complement_locked=yolo_components,
                 missing_types=missing,
             )
             vision_components = _dedupe_vision_against_yolo(yolo_components, vision_components)
     else:
         vision_mode = "full"
-        vision_components = _vision_detect(diagram, provider, full=True)
+        vision_components = _vision_detect(diagram=diagram, provider=provider, full=True)
 
     if yolo_components and vision_components:
         components = yolo_components + vision_components

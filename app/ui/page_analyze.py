@@ -467,12 +467,34 @@ def _render_report(report: StrideReport) -> None:
                 st.write("**Contramedidas:**")
                 for cm in vuln.countermeasures:
                     st.markdown(f"- {cm}")
+                if vuln.improvement_cost_estimate_by_provider:
+                    st.write("**Estimativa de custo da melhoria por provedor:**")
+                    for provider in ("AWS", "Azure", "GCP"):
+                        value = vuln.improvement_cost_estimate_by_provider.get(provider)
+                        if value:
+                            st.markdown(f"- **{provider}:** {value}")
+                elif vuln.improvement_cost_estimate:
+                    st.write(f"**Estimativa de custo da melhoria:** {vuln.improvement_cost_estimate}")
                 if vuln.cve_references:
                     st.write(f"**CVE:** {', '.join(vuln.cve_references)}")
                 if vuln.cwe_references:
                     st.write(f"**CWE:** {', '.join(vuln.cwe_references)}")
     else:
         st.info("Nenhuma vulnerabilidade identificada.")
+
+    if report.improvement_cost_total_estimate_by_provider or report.improvement_cost_total_estimate:
+        st.markdown("#### 💰 Custo estimado de melhoria da arquitetura a partir das vulnerabilidades identificadas")
+        st.caption(
+            "As faixas abaixo consolidam o esforço mensal estimado para tratar as vulnerabilidades "
+            "identificadas, oferecendo três cenários por provedor de nuvem para apoiar a priorização."
+        )
+        if report.improvement_cost_total_estimate_by_provider:
+            for provider in ("AWS", "Azure", "GCP"):
+                value = report.improvement_cost_total_estimate_by_provider.get(provider)
+                if value:
+                    st.markdown(f"- **{provider}:** {value}")
+        elif report.improvement_cost_total_estimate:
+            st.info(report.improvement_cost_total_estimate)
 
     if report.priority_actions:
         st.markdown("#### ✅ Plano de Ação Priorizado")

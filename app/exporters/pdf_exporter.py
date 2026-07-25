@@ -16,7 +16,15 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    Image,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from ..core.schemas import SeverityLevel, StrideReport, risk_band
 
@@ -143,7 +151,7 @@ def _cover_page(report: StrideReport, styles) -> list:
     band = risk_band(report.overall_risk_score)
     band_hex = _RISK_BAND_HEX.get(band, "#555555")
 
-    return [
+    items = [
         Spacer(1, 4 * cm),
         Paragraph("ArchGuard-AI", styles["CoverTitle"]),
         Paragraph("Relatório de Modelagem de Ameaças STRIDE", styles["CoverSubtitle"]),
@@ -158,6 +166,7 @@ def _cover_page(report: StrideReport, styles) -> list:
         Paragraph(_escape(report.executive_summary) or "-", styles["Normal"]),
         PageBreak(),
     ]
+    return items
 
 
 def _components_section(report: StrideReport, styles) -> list:
@@ -196,6 +205,26 @@ def _vulnerability_detail(vuln, component_names: dict[str, str], styles) -> list
             f"<b>Contramedidas:</b> {'; '.join(_escape(cm) for cm in vuln.countermeasures)}", styles["FindingBody"]
         ),
     ]
+    if vuln.improvement_cost_estimate_by_provider:
+        provider_costs = []
+        for provider in ("AWS", "Azure", "GCP"):
+            value = vuln.improvement_cost_estimate_by_provider.get(provider)
+            if value:
+                provider_costs.append(f"{provider}: {_escape(value)}")
+        if provider_costs:
+            elements.append(
+                Paragraph(
+                    f"<b>Estimativa de custo da melhoria por provedor:</b> {' | '.join(provider_costs)}",
+                    styles["FindingBody"],
+                )
+            )
+    elif vuln.improvement_cost_estimate:
+        elements.append(
+            Paragraph(
+                f"<b>Estimativa de custo da melhoria:</b> {_escape(vuln.improvement_cost_estimate)}",
+                styles["FindingBody"],
+            )
+        )
     if vuln.cve_references:
         elements.append(Paragraph(f"<b>CVE:</b> {_escape(', '.join(vuln.cve_references))}", styles["FindingBody"]))
     if vuln.cwe_references:
@@ -255,6 +284,35 @@ def _priority_actions_section(report: StrideReport, styles) -> list:
     return elements
 
 
+def _cost_estimation_section(report: StrideReport, styles) -> list:
+    has_cost = bool(report.improvement_cost_total_estimate_by_provider or report.improvement_cost_total_estimate)
+    if not has_cost:
+        return []
+
+    elements: list = [
+        Paragraph(
+            "Custo estimado de melhoria da arquitetura a partir das vulnerabilidades identificadas",
+            styles["SectionHeading"],
+        ),
+        Paragraph(
+            "As faixas abaixo consolidam o esforço mensal estimado para tratar as vulnerabilidades "
+            "identificadas, com três opções por provedor de nuvem para apoiar decisões de "
+            "priorização e orçamento.",
+            styles["Normal"],
+        ),
+    ]
+
+    provider_map = report.improvement_cost_total_estimate_by_provider or {}
+    if provider_map:
+        for provider in ("AWS", "Azure", "GCP"):
+            value = provider_map.get(provider)
+            if value:
+                elements.append(Paragraph(f"<b>{provider}:</b> {_escape(value)}", styles["Normal"]))
+    elif report.improvement_cost_total_estimate:
+        elements.append(Paragraph(_escape(report.improvement_cost_total_estimate), styles["Normal"]))
+    return elements
+
+
 def _report_elements(
     report: StrideReport,
     styles,
@@ -268,6 +326,8 @@ def _report_elements(
     elements.extend(_components_section(report, styles))
     elements.append(Spacer(1, 0.5 * cm))
     elements.extend(_vulnerabilities_section(report, styles))
+    elements.append(Spacer(1, 0.5 * cm))
+    elements.extend(_cost_estimation_section(report, styles))
     elements.append(Spacer(1, 0.5 * cm))
     elements.extend(_priority_actions_section(report, styles))
     return elements

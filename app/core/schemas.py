@@ -129,6 +129,12 @@ class StrideVulnerability(BaseModel):
     countermeasures: list[str] = Field(default_factory=list)
     cve_references: list[str] = Field(default_factory=list)
     cwe_references: list[str] = Field(default_factory=list)
+    # Optional implementation cost estimate, usually derived from countermeasures
+    # and cloud pricing context retrieved from RAG.
+    improvement_cost_estimate: str = ""
+    # Provider-specific monthly estimate options.
+    # Example: {"AWS": "US$ 120-300/mês", "Azure": "US$ 130-320/mês", ...}
+    improvement_cost_estimate_by_provider: dict[str, str] = Field(default_factory=dict)
     # 1 = implement immediately, 5 = lowest-priority backlog item.
     implementation_priority: int = Field(ge=1, le=5)
 
@@ -213,6 +219,11 @@ class StrideReport(BaseModel):
     executive_summary: str = ""
     critical_findings: list[str] = Field(default_factory=list)
     priority_actions: list[str] = Field(default_factory=list)
+    # Aggregated monthly estimate derived from per-vulnerability
+    # `improvement_cost_estimate` entries when cost RAG context exists.
+    improvement_cost_total_estimate: str = ""
+    # Provider-specific aggregated monthly estimate options.
+    improvement_cost_total_estimate_by_provider: dict[str, str] = Field(default_factory=dict)
     # category value -> number of vulnerabilities in that category.
     stride_matrix: dict[str, int] = Field(default_factory=dict)
     mermaid_diagram: str = ""

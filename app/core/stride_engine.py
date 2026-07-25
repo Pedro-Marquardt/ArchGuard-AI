@@ -20,26 +20,33 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 
-from ..config import agents_enabled, rag_chunks_per_type, rag_max_chunks, rag_min_relevance
+from ..config import (
+    agents_enabled,
+    rag_chunks_per_type,
+    rag_max_chunks,
+    rag_min_relevance,
+)
 from ..llm.base import LLMProvider
-from .image_loader import LoadedDiagram, load_diagram
 from .agents.criticality_agent import run_criticality_agent
 from .agents.hardened_diagram_agent import run_hardened_diagram_agent
 from .agents.rag_query_agent import run_rag_query_agent
 from .agents.stride_analysis_agent import run_stride_analysis_agent
 from .detection_fusion import DetectionFusionError, run_detection_fusion
+from .image_loader import LoadedDiagram, load_diagram
 from .mermaid_generator import (
     generate_hardened_mermaid_dfd,
     generate_mermaid_dfd,
-    is_valid_mermaid_dfd,
-    normalize_mermaid_source,
 )
-from .risk_rubric import build_risk_assessment
-from .pipeline_trace import PipelinePhaseCallback, PipelineTrace, log_pipeline_event, pipeline_phase_label
+from .pipeline_trace import (
+    PipelinePhaseCallback,
+    PipelineTrace,
+    log_pipeline_event,
+    pipeline_phase_label,
+)
 from .prompts import (
     COMPONENT_DETECTION_SYSTEM_PROMPT,
     DIAGRAM_IMPROVEMENT_SYSTEM_PROMPT,
@@ -52,6 +59,7 @@ from .prompts import (
     build_text_component_extraction_prompt,
 )
 from .rag_store import EmbedFn, RagStore
+from .risk_rubric import build_risk_assessment
 from .schemas import (
     ArchitectureComponent,
     ComponentType,
@@ -95,6 +103,45 @@ _CATEGORY_ALIASES = {
     "information disclosure": "information_disclosure",
     "denial of service": "denial_of_service",
     "elevation of privilege": "elevation_of_privilege",
+}
+
+_COST_RULES: list[tuple[tuple[str, ...], tuple[int, int], str]] = [
+    (
+        ("waf", "firewall", "api gateway"),
+        (50, 300),
+        "WAF/firewall/processamento de tráfego",
+    ),
+    (
+        ("mfa", "token", "autentica", "iam", "identity"),
+        (20, 120),
+        "autenticação, MFA e IAM",
+    ),
+    (
+        ("monitor", "log", "siem", "observability", "auditoria"),
+        (80, 600),
+        "monitoramento, SIEM e retenção de logs",
+    ),
+    (
+        ("kms", "encrypt", "criptograf", "key management"),
+        (10, 150),
+        "KMS e operações criptográficas",
+    ),
+    (
+        ("backup", "snapshot", "restore", "disaster recovery"),
+        (30, 300),
+        "backup, snapshot e retenção",
+    ),
+    (
+        ("rate limit", "throttle", "dos", "ddos"),
+        (40, 250),
+        "proteção de borda e mitigação de DoS",
+    ),
+]
+
+_COST_PROVIDER_FACTORS: dict[str, float] = {
+    "AWS": 1.00,
+    "Azure": 1.08,
+    "GCP": 0.95,
 }
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
@@ -288,15 +335,53 @@ def _llm_detect_components(diagram: LoadedDiagram, provider: LLMProvider) -> lis
     else:
         raise StrideEngineError("Diagram has neither a renderable image nor text hints to analyze.")
 
+    def _coerce_component_list(value: Any) -> list[dict[str, Any]]:
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, dict)]
+        if isinstance(value, dict):
+            for key in ("components", "items", "data", "result"):
+                nested = value.get(key)
+                if isinstance(nested, list):
+                    return [item for item in nested if isinstance(item, dict)]
+            # Tolerate a single component object returned instead of an array.
+            if any(k in value for k in ("name", "type", "description", "trust_level", "connected_to")):
+                return [value]
+        return []
+
     try:
         parsed = _extract_json(raw)
     except ValueError as exc:
         raise StrideEngineError(f"LLM component detection did not return valid JSON: {exc}") from exc
 
-    if not isinstance(parsed, list):
+    parsed_list = _coerce_component_list(parsed)
+    if not parsed_list:
+        repair_prompt = (
+            "Your previous answer did not follow the required output format. "
+            "Convert the previous answer into exactly one valid JSON array of components. "
+            "Each array item must be an object with keys: name, type, description, trust_level, connected_to. "
+            "Return only JSON array, no markdown/code fences and no extra text.\n\n"
+            "Previous answer to convert:\n"
+            f"{raw}"
+        )
+        repaired_raw = provider.chat(
+            system=COMPONENT_DETECTION_SYSTEM_PROMPT,
+            prompt=repair_prompt,
+            temperature=0.0,
+            max_tokens=2048,
+        )
+        try:
+            repaired_parsed = _extract_json(repaired_raw)
+        except ValueError as exc:
+            raise StrideEngineError(f"LLM component detection did not return valid JSON: {exc}") from exc
+        parsed_list = _coerce_component_list(repaired_parsed)
+
+    if not parsed_list:
         raise StrideEngineError("LLM component detection JSON was not a list as required.")
 
-    return [_dict_to_component(item, source=DetectionSource.LLM_VISION) for item in parsed if isinstance(item, dict)]
+    return [
+        _dict_to_component(item, source=DetectionSource.LLM_VISION)
+        for item in parsed_list
+    ]
 
 
 def _detect_components(
@@ -526,8 +611,27 @@ def _run_stride_analysis(
 
     try:
         parsed = _extract_json(raw)
-    except ValueError as exc:
-        raise StrideEngineError(f"LLM STRIDE analysis did not return valid JSON: {exc}") from exc
+    except ValueError:
+        # Some models ignore JSON-only instructions and answer in markdown.
+        # Ask for a strict JSON reformat using the exact previous output.
+        repair_prompt = (
+            "Your previous answer did not follow the required output format. "
+            "Convert the previous answer into exactly one valid JSON object that "
+            "matches the schema requested in the system prompt. "
+            "Return only JSON, with no markdown/code fences and no extra text.\n\n"
+            "Previous answer to convert:\n"
+            f"{raw}"
+        )
+        repaired_raw = provider.chat(
+            system=STRIDE_ANALYSIS_SYSTEM_PROMPT,
+            prompt=repair_prompt,
+            temperature=0.0,
+            max_tokens=_STRIDE_ANALYSIS_MAX_TOKENS,
+        )
+        try:
+            parsed = _extract_json(repaired_raw)
+        except ValueError as exc:
+            raise StrideEngineError(f"LLM STRIDE analysis did not return valid JSON: {exc}") from exc
 
     if not isinstance(parsed, dict):
         raise StrideEngineError("LLM STRIDE analysis JSON was not an object as required.")
@@ -540,7 +644,8 @@ def _apply_component_enrichment(components: list[ArchitectureComponent], enrichm
     for item in enrichment or []:
         if not isinstance(item, dict):
             continue
-        comp = by_id.get(item.get("id"))
+        comp_id = str(item.get("id") or "").strip()
+        comp = by_id.get(comp_id) if comp_id else None
         if comp is None:
             continue
         if item.get("trust_level"):
@@ -595,6 +700,190 @@ def _coerce_countermeasures(raw: Any) -> list[str]:
     return countermeasures
 
 
+def _has_cost_rag_context(rag_context: list[str]) -> bool:
+    if not rag_context:
+        return False
+    text = "\n".join(rag_context).lower()
+    return any(
+        token in text
+        for token in ("cloud_cost", "finops", "pricing", "custo", "catalogo", "catálogo")
+    )
+
+
+def _normalize_provider_cost_map(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    normalized: dict[str, str] = {}
+    for key, value in raw.items():
+        provider = str(key or "").strip().upper()
+        if provider not in {"AWS", "AZURE", "GCP"}:
+            continue
+        provider_name = "Azure" if provider == "AZURE" else provider
+        text = str(value or "").strip()
+        if text:
+            normalized[provider_name] = text
+    return normalized
+
+
+def _estimate_cost_from_countermeasures(countermeasures: list[str]) -> tuple[str, dict[str, str]]:
+    text = " ".join(countermeasures).lower()
+    matched: list[tuple[int, int, str]] = []
+    for keywords, (base_min, base_max), reason in _COST_RULES:
+        if any(k in text for k in keywords):
+            matched.append((base_min, base_max, reason))
+
+    if not matched:
+        matched = [(20, 200, "mapeamento de SKU/serviço")]
+
+    base_min = sum(item[0] for item in matched)
+    base_max = sum(item[1] for item in matched)
+    reasons = ", ".join(dict.fromkeys(item[2] for item in matched))
+
+    by_provider: dict[str, str] = {}
+    for provider, factor in _COST_PROVIDER_FACTORS.items():
+        p_min = int(round(base_min * factor))
+        p_max = int(round(base_max * factor))
+        by_provider[provider] = (
+            f"US$ {_format_usd_int(p_min)}-{_format_usd_int(p_max)}/mês "
+            f"(baseado em: {reasons})."
+        )
+
+    combined = " ".join(f"{provider}: {value}" for provider, value in by_provider.items())
+    return combined, by_provider
+
+
+def _attach_cost_estimates(
+    vulnerabilities: list[StrideVulnerability],
+    rag_context: list[str],
+) -> None:
+    """Populate per-vulnerability cost estimate when cost RAG context exists.
+
+    If there is no pricing/catalog context in RAG, keep the field empty so the
+    UI/PDF can omit this section entirely.
+    """
+    if not _has_cost_rag_context(rag_context):
+        return
+
+    for vuln in vulnerabilities:
+        existing_by_provider = _normalize_provider_cost_map(
+            vuln.improvement_cost_estimate_by_provider
+        )
+        if existing_by_provider:
+            vuln.improvement_cost_estimate_by_provider = existing_by_provider
+            if not vuln.improvement_cost_estimate.strip():
+                vuln.improvement_cost_estimate = " ".join(
+                    f"{provider}: {value}" for provider, value in existing_by_provider.items()
+                )
+            continue
+
+        combined, by_provider = _estimate_cost_from_countermeasures(vuln.countermeasures)
+        vuln.improvement_cost_estimate = combined
+        vuln.improvement_cost_estimate_by_provider = by_provider
+
+
+_USD_RANGE_RE = re.compile(r"US\$\s*([0-9][0-9\.,]*)\s*(?:-\s*([0-9][0-9\.,]*))?")
+
+
+def _parse_usd_amount(raw: str) -> int | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    # Keep it simple: in current estimates values are integer-like; remove
+    # separators and parse as whole USD units.
+    cleaned = cleaned.replace(".", "").replace(",", "")
+    try:
+        value = int(cleaned)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _format_usd_int(value: int) -> str:
+    return f"{value:,}".replace(",", ".")
+
+
+def _build_total_cost_estimate(vulnerabilities: list[StrideVulnerability]) -> str:
+    min_total = 0
+    max_total = 0
+    parsed_items = 0
+
+    for vuln in vulnerabilities:
+        estimate = (vuln.improvement_cost_estimate or "").strip()
+        if not estimate:
+            continue
+        match = _USD_RANGE_RE.search(estimate)
+        if not match:
+            continue
+        lo = _parse_usd_amount(match.group(1) or "")
+        hi = _parse_usd_amount(match.group(2) or "")
+        if lo is None:
+            continue
+        if hi is None:
+            hi = lo
+        if hi < lo:
+            lo, hi = hi, lo
+        min_total += lo
+        max_total += hi
+        parsed_items += 1
+
+    if parsed_items == 0:
+        return ""
+
+    if min_total == max_total:
+        amount = _format_usd_int(min_total)
+        return (
+            f"US$ {amount}/mês (somatório estimado com base em {parsed_items} "
+            "vulnerabilidade(s) com custo estimável)."
+        )
+
+    lo_s = _format_usd_int(min_total)
+    hi_s = _format_usd_int(max_total)
+    return (
+        f"US$ {lo_s}-{hi_s}/mês (somatório estimado com base em {parsed_items} "
+        "vulnerabilidade(s) com custo estimável)."
+    )
+
+
+def _build_total_cost_estimate_by_provider(
+    vulnerabilities: list[StrideVulnerability],
+) -> dict[str, str]:
+    totals: dict[str, dict[str, int]] = {
+        "AWS": {"min": 0, "max": 0, "count": 0},
+        "Azure": {"min": 0, "max": 0, "count": 0},
+        "GCP": {"min": 0, "max": 0, "count": 0},
+    }
+
+    for vuln in vulnerabilities:
+        provider_map = _normalize_provider_cost_map(vuln.improvement_cost_estimate_by_provider)
+        for provider, estimate in provider_map.items():
+            match = _USD_RANGE_RE.search(estimate)
+            if not match:
+                continue
+            lo = _parse_usd_amount(match.group(1) or "")
+            hi = _parse_usd_amount(match.group(2) or "")
+            if lo is None:
+                continue
+            if hi is None:
+                hi = lo
+            if hi < lo:
+                lo, hi = hi, lo
+            totals[provider]["min"] += lo
+            totals[provider]["max"] += hi
+            totals[provider]["count"] += 1
+
+    rendered: dict[str, str] = {}
+    for provider in ("AWS", "Azure", "GCP"):
+        data = totals[provider]
+        if data["count"] == 0:
+            continue
+        lo_amount = _format_usd_int(data["min"])
+        hi_amount = _format_usd_int(data["max"])
+        rendered[provider] = (
+            f"US$ {lo_amount}-{hi_amount}/mês (somatório de {data['count']} vulnerabilidade(s) com custo estimável)."
+        )
+    return rendered
+
+
 def _parse_vulnerabilities(raw_list: list[dict], components: list[ArchitectureComponent]) -> list[StrideVulnerability]:
     valid_ids = [c.id for c in components]
     fallback_id = valid_ids[0] if valid_ids else None
@@ -634,6 +923,10 @@ def _parse_vulnerabilities(raw_list: list[dict], components: list[ArchitectureCo
                     countermeasures=_coerce_countermeasures(item.get("countermeasures")),
                     cve_references=[str(x) for x in (item.get("cve_references") or []) if x],
                     cwe_references=[str(x) for x in (item.get("cwe_references") or []) if x],
+                    improvement_cost_estimate=str(item.get("improvement_cost_estimate") or ""),
+                    improvement_cost_estimate_by_provider=_normalize_provider_cost_map(
+                        item.get("improvement_cost_estimate_by_provider")
+                    ),
                     implementation_priority=_clamp_int(item.get("implementation_priority"), 1, 5, default=3),
                 )
             )
@@ -710,16 +1003,16 @@ def run_pipeline(
         detection_phase.payload = detection_meta
 
     _emit_phase(on_phase, "rag")
-    rag_context, rag_meta = _query_rag_context(
-        components,
-        rag,
-        embed_fn,
-        rag_top_k,
-        trace.analysis_id,
-        provider=provider,
-        diagram_hint=filename,
-    )
     with trace.phase("rag") as rag_phase:
+        rag_context, rag_meta = _query_rag_context(
+            components,
+            rag,
+            embed_fn,
+            rag_top_k,
+            trace.analysis_id,
+            provider=provider,
+            diagram_hint=filename,
+        )
         rag_phase.payload = rag_meta
 
     _emit_phase(on_phase, "stride_llm")
@@ -743,12 +1036,22 @@ def run_pipeline(
     valid_ids = {c.id for c in components}
     trust_boundaries = _parse_trust_boundaries(analysis.get("trust_boundaries", []), valid_ids)
     vulnerabilities = _parse_vulnerabilities(analysis.get("vulnerabilities", []), components)
+    _attach_cost_estimates(vulnerabilities, rag_context)
+    improvement_cost_total_estimate_by_provider = _build_total_cost_estimate_by_provider(vulnerabilities)
+    improvement_cost_total_estimate = _build_total_cost_estimate(vulnerabilities)
+    if improvement_cost_total_estimate_by_provider:
+        improvement_cost_total_estimate = " ".join(
+            f"{provider}: {value}"
+            for provider, value in improvement_cost_total_estimate_by_provider.items()
+        )
 
-    data_flows = [f for f in (analysis.get("data_flows") or []) if isinstance(f, dict)]
+    data_flows: list[dict[str, Any]] = [f for f in (analysis.get("data_flows") or []) if isinstance(f, dict)]
     _merge_data_flows_into_components(components, data_flows)
 
     mermaid_diagram = generate_mermaid_dfd(
-        components, trust_boundaries=trust_boundaries, flows=data_flows or None
+        components,
+        trust_boundaries=trust_boundaries,
+        flows=cast("list[tuple[Any, ...] | dict[Any, Any]] | None", data_flows or None),
     )
 
     diagram_summary = str(analysis.get("diagram_summary") or "").strip()
@@ -782,16 +1085,21 @@ def run_pipeline(
     }
 
     _emit_phase(on_phase, "criticality")
-    crit_out = run_criticality_agent(
-        provider,
-        components=components,
-        vulns=vulnerabilities,
-        sub_scores=sub_scores,
-        stride_llm_score=stride_llm_score,
-        fusion=fusion_meta,
-        rag_meta=rag_meta,
-        diagram_hint=filename,
-    )
+    with trace.phase("criticality") as crit_phase:
+        crit_out = run_criticality_agent(
+            provider,
+            components=components,
+            vulns=vulnerabilities,
+            sub_scores=sub_scores,
+            stride_llm_score=stride_llm_score,
+            fusion=fusion_meta,
+            rag_meta=rag_meta,
+            diagram_hint=filename,
+        )
+        crit_phase.payload = {
+            "sub_scores": sub_scores,
+            "stride_llm_score": stride_llm_score,
+        }
 
     critical_findings = crit_out.critical_findings_refined or [
         str(x) for x in (analysis.get("critical_findings") or []) if x
@@ -817,23 +1125,44 @@ def run_pipeline(
         analysis_warnings=crit_out.analysis_warnings,
     )
 
-    report = StrideReport(
-        analysis_id=trace.analysis_id,
-        diagram_summary=diagram_summary,
-        components=components,
-        trust_boundaries=trust_boundaries,
-        vulnerabilities=vulnerabilities,
-        overall_risk_score=risk_assessment.overall_risk_score,
-        executive_summary=str(analysis.get("executive_summary") or ""),
-        critical_findings=critical_findings,
-        priority_actions=priority_actions,
-        mermaid_diagram=mermaid_diagram,
-        data_flows=data_flows,
-        detection_confidence_avg=_clamp_float(detection_confidence_avg, 0.0, 1.0, default=0.0),
-        llm_provider_used=provider.name,
-        detection_fusion=fusion_meta,
-        risk_assessment=risk_assessment,
-    )
+    _emit_phase(on_phase, "report")
+    with trace.phase("report") as report_phase:
+        report = StrideReport(
+            analysis_id=trace.analysis_id,
+            diagram_summary=diagram_summary,
+            components=components,
+            trust_boundaries=trust_boundaries,
+            vulnerabilities=vulnerabilities,
+            overall_risk_score=risk_assessment.overall_risk_score,
+            executive_summary=str(analysis.get("executive_summary") or ""),
+            critical_findings=critical_findings,
+            priority_actions=priority_actions,
+            improvement_cost_total_estimate=improvement_cost_total_estimate,
+            improvement_cost_total_estimate_by_provider=improvement_cost_total_estimate_by_provider,
+            mermaid_diagram=mermaid_diagram,
+            data_flows=data_flows,
+            detection_confidence_avg=_clamp_float(detection_confidence_avg, 0.0, 1.0, default=0.0),
+            llm_provider_used=provider.name,
+            detection_fusion=fusion_meta,
+            risk_assessment=risk_assessment,
+        )
+
+        vuln_by_severity: dict[str, int] = {}
+        for vuln in report.vulnerabilities:
+            key = SeverityLevel(vuln.severity).value
+            vuln_by_severity[key] = vuln_by_severity.get(key, 0) + 1
+
+        report_phase.payload = {
+            "vuln_count_by_severity": vuln_by_severity,
+            "stride_matrix": report.stride_matrix,
+            "overall_risk_score": report.overall_risk_score,
+            "risk_band": report.risk_band,
+            "critical_findings_count": len(report.critical_findings),
+            "detection_confidence_avg": report.detection_confidence_avg,
+            "detection_source": detection_source.value,
+            "fusion": fusion_meta.model_dump() if fusion_meta else None,
+            "risk_assessment": report.risk_assessment.model_dump() if report.risk_assessment else None,
+        }
 
     log_pipeline_event(
         "risk_assessment_complete",
@@ -846,33 +1175,6 @@ def run_pipeline(
         confidence_in_analysis=crit_out.confidence_in_analysis,
         blend_mode=risk_assessment.blend_mode,
     )
-
-    with trace.phase("criticality") as crit_phase:
-        crit_phase.payload = {
-            "sub_scores": sub_scores,
-            "overall_risk_score": risk_assessment.overall_risk_score,
-            "stride_llm_score": stride_llm_score,
-            "confidence_in_analysis": crit_out.confidence_in_analysis,
-        }
-
-    vuln_by_severity: dict[str, int] = {}
-    for vuln in report.vulnerabilities:
-        key = SeverityLevel(vuln.severity).value
-        vuln_by_severity[key] = vuln_by_severity.get(key, 0) + 1
-
-    _emit_phase(on_phase, "report")
-    with trace.phase("report") as report_phase:
-        report_phase.payload = {
-            "vuln_count_by_severity": vuln_by_severity,
-            "stride_matrix": report.stride_matrix,
-            "overall_risk_score": report.overall_risk_score,
-            "risk_band": report.risk_band,
-            "critical_findings_count": len(report.critical_findings),
-            "detection_confidence_avg": report.detection_confidence_avg,
-            "detection_source": detection_source.value,
-            "fusion": fusion_meta.model_dump() if fusion_meta else None,
-            "risk_assessment": report.risk_assessment.model_dump() if report.risk_assessment else None,
-        }
 
     log_pipeline_event("pipeline_complete", trace.analysis_id, trace=trace.to_dict())
     return report
